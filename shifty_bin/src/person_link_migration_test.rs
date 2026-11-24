@@ -179,7 +179,11 @@ async fn run_backfill_section(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error
         // `sqlx::raw_sql` wuerde einen leeren Skript-String ablehnen.
         return Ok(());
     }
-    sqlx::raw_sql(section.as_str()).execute(pool).await?;
+    // sqlx 0.9: nur `&'static str` ist `SqlSafeStr`. `section` wird zur
+    // Laufzeit aus der repo-eigenen Migrationsdatei (`MIGRATION_SQL`,
+    // `include_str!`) geschnitten -- kein Nutzer-Input, daher als
+    // auditiert gewrappt. Owned, damit nicht kopiert wird.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(section)).execute(pool).await?;
     Ok(())
 }
 
@@ -340,11 +344,26 @@ struct Snapshot {
     user_rows: Vec<(String, Option<Vec<u8>>)>,
 }
 
-async fn count(pool: &sqlx::SqlitePool, sql: &str) -> i64 {
+async fn count(pool: &sqlx::SqlitePool, sql: &'static str) -> i64 {
     sqlx::query(sql)
         .fetch_one(pool)
         .await
         .expect("count query")
+        .get::<i64, _>(0)
+}
+
+/// Zaehlt die `person`-Zeilen zu einer Identitaet.
+///
+/// Nutzt einen Bind-Parameter statt den Blob als `x'..'`-Literal in das SQL zu
+/// interpolieren: sqlx 0.9 laesst als Query-String nur noch `&'static str`
+/// zu (`SqlSafeStr`) und verweist fuer dynamische Werte ausdruecklich auf
+/// Bind-Parameter — der hier auch sachlich das richtige Mittel ist.
+async fn count_person_rows(pool: &sqlx::SqlitePool, person_id: &[u8]) -> i64 {
+    sqlx::query("SELECT COUNT(*) FROM person WHERE id = ?1")
+        .bind(person_id.to_vec())
+        .fetch_one(pool)
+        .await
+        .expect("count person rows")
         .get::<i64, _>(0)
 }
 
@@ -1008,8 +1027,11 @@ async fn duplicate_person_id_rejected_by_db_user() {
 // ─── Plan 60-02, Task 2: Schema- und Erhaltungs-Locks ──────────────────────
 
 /// Liest die Spaltennamen einer Tabelle ueber `PRAGMA table_info`.
-async fn table_columns(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
-    sqlx::query(format!("PRAGMA table_info({table})").as_str())
+async fn table_columns(pool: &sqlx::SqlitePool, table: &'static str) -> Vec<String> {
+    // `PRAGMA table_info` akzeptiert keinen Bind-Parameter fuer den
+    // Tabellennamen, er muss interpoliert werden. `table` ist per Signatur
+    // ein `&'static str` aus dem Testcode, kein Nutzer-Input.
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({table})")))
         .fetch_all(pool)
         .await
         .expect("read table_info")
@@ -1520,12 +1542,7 @@ async fn nachzug_verschmilzt_im_fenster_verknuepftes_bestandspaar() {
         "D-61-03: die Sales Person behaelt ihre Identitaet, der Benutzer wandert auf sie"
     );
 
-    let person_b_hex = person_b.simple().to_string();
-    let absorbed = count(
-        pool.as_ref(),
-        &format!("SELECT COUNT(*) FROM person WHERE id = x'{person_b_hex}'"),
-    )
-    .await;
+    let absorbed = count_person_rows(pool.as_ref(), person_b.as_bytes()).await;
     assert_eq!(
         absorbed, 0,
         "D-61-03: die absorbierte person-Zeile darf nicht traegerlos zurueckbleiben"
@@ -1690,15 +1707,7 @@ async fn nachzug_gibt_verdraengtem_benutzer_eine_frische_person() {
          neu verknuepften Benutzers"
     );
 
-    let displaced_hex = Uuid::from_slice(displaced.as_slice())
-        .expect("person_id ist ein 16-Byte-Blob")
-        .simple()
-        .to_string();
-    let displaced_rows = count(
-        pool.as_ref(),
-        &format!("SELECT COUNT(*) FROM person WHERE id = x'{displaced_hex}'"),
-    )
-    .await;
+    let displaced_rows = count_person_rows(pool.as_ref(), displaced.as_slice()).await;
     assert_eq!(
         displaced_rows, 1,
         "D-61-05: zur frischen Identitaet des verdraengten Benutzers muss eine person-Zeile \

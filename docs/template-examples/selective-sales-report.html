@@ -94,7 +94,7 @@
     <div class="header">
         <h1>Selective Sales Person Report</h1>
         <p>Custom report showing specific metrics for targeted employees</p>
-        <p><strong>Generated:</strong> {{ "now" | date(format="%Y-%m-%d %H:%M:%S") }}</p>
+        <p><strong>Generated:</strong> {{ now() | date(format="%Y-%m-%d %H:%M:%S") }}</p>
     </div>
 
     <div class="period-info">
@@ -162,7 +162,7 @@
                 <h3>⏰ Employee {{ person.sales_person_id }} - Custom Extra Hours</h3>
                 <div class="metric-grid">
                     {% for value in person.values %}
-                        {% if value.type starts_with "custom_extra_hours:" %}
+                        {% if value.type is starting_with(pat="custom_extra_hours:") %}
                             {% set custom_type = value.type | replace(from="custom_extra_hours:", to="") %}
                             <div class="metric-card {% if value.value_delta < 0 %}negative{% elif value.value_delta > 40 %}warning{% endif %}">
                                 <div class="metric-label">{{ custom_type | title | replace(from="_", to=" ") }}</div>

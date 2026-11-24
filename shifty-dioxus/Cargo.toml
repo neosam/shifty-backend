@@ -10,34 +10,49 @@ edition = "2021"
 dioxus = { version = "0.6.1", features = ["web", "router"] }
 
 # Debug
-tracing = "0.1.41"
+tracing = "0.1.44"
 dioxus-logger = "0.6.2"
 reqwest = { version = "0.12.15", default-features = false, features = ["json", "rustls-tls", "charset", "http2"] }
-serde = { version = "1.0.219", features = ["rc"] }
-serde_json = "1.0.140"
-async-recursion = "1.1.1"
-futures = "0.3.30"
-thiserror = "2.0.17"
-futures-util = "0.3.30"
-js-sys = "0.3.77"
+serde = { version = "1.0.229", features = ["rc"] }
+serde_json = "1.0.154"
+async-recursion = "1.2.0"
+futures = "0.3.34"
+thiserror = "2.0.21"
+futures-util = "0.3.34"
+js-sys = "0.3.107"
 manganis = "0.6.2"
-# Pinned to match the flake's `wasm-bindgen-cli_0_2_121` — dx requires the crate and
-# the wasm-bindgen CLI to be the EXACT same version. Bumping this (e.g. via `cargo update`)
-# without also bumping the flake CLI breaks `dx serve`/`dx build`. nixpkgs currently tops
-# out at wasm-bindgen-cli 0.2.121, so this is the ceiling until the flake CLI is raised.
-wasm-bindgen = "=0.2.121"
-wasm-bindgen-futures = "0.4.47"
-gloo-timers = { version = "0.3.0", features = ["futures"] }
+# Pinned to match `wasm-bindgen-cli_0_2_130` — dx prueft die Versionen und bricht
+# bei Abweichung ab ("Incorrect wasm-bindgen-cli version: project requires X but Y
+# is installed"), und zwar mit Exit-Code 0. Ein reiner Exit-Code-Check uebersieht
+# den Fehler also; die Ausgabe muss gelesen werden.
+#
+# ACHTUNG — es gibt ZWEI Flakes, und BEIDE muessen dieselbe CLI-Version liefern:
+#   * `../flake.nix`            (Root, baut u.a. `nix build .#frontend`)
+#   * `./flake.nix`             (Frontend-DevShell, Zeile ~53 und ~193 — das ist
+#                                die Shell, in der `dx serve`/`dx build` laufen)
+# Beide Flakes haben eigene `flake.lock`-Dateien: ein `nix flake update` im Root
+# laesst die Frontend-Lock UNBERUEHRT. Beim Anheben dieses Pins also auch
+# `shifty-dioxus/flake.lock` nachziehen, sonst kennt die dortige nixpkgs das
+# `wasm-bindgen-cli_0_2_1XX`-Attribut nicht.
+#
+# Dependency-Update 2026-12-01: 0.2.121 -> 0.2.130, zusammen mit
+# `wasm-bindgen-cli_0_2_130` in beiden Flakes und einem `nix flake update nixpkgs`
+# in `shifty-dioxus/` (die dortige nixpkgs stand noch auf 2026-06-26 und kannte das
+# 0.2.130-Attribut nicht). `dioxus-web` 0.6.3 verlangt nur `wasm-bindgen ^0.2.99`,
+# der Sprung braucht also keinen Dioxus-Major.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+gloo-timers = { version = "0.4.1", features = ["futures"] }
 
 [dependencies.rest-types]
 path = "../rest-types"
 default-features = false
 
 [dependencies.uuid]
-version = "1.17"
+version = "1.29"
 features = ["v4", "js"]
 [dependencies.time]
-version = "0.3.41"
+version = "0.3.55"
 features = [
     "macros",
     "serde-human-readable",
@@ -47,7 +62,7 @@ features = [
     "std",
 ]
 [dependencies.web-sys]
-version = "0.3.77"
+version = "0.3.107"
 features = [
     "Window",
     "Navigator",

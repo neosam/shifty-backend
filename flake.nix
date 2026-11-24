@@ -42,7 +42,7 @@
           nativeBuildInputs = with pkgs; [
             rustToolchain
             wasm-pack
-            wasm-bindgen-cli_0_2_121
+            wasm-bindgen-cli_0_2_130
             nodejs # provides npm
             tailwindcss
             pkg-config
@@ -193,6 +193,9 @@ EOF
             cargo-watch
             cargo-audit
             clippy
+            # CI (.github/workflows/rust.yml) prueft `cargo fmt --all -- --check`.
+            # Ohne rustfmt in der Shell ist dieses Gate lokal nicht pruefbar.
+            rustfmt
             rust-analyzer
             sqlx-cli
             sqlite

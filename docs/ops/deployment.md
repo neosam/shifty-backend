@@ -27,6 +27,33 @@ The skill:
 
 **What does NOT happen:** a push to the server. That's on you.
 
+## Build gate: `cargo build` is not a deploy gate
+
+The dev shell and the Nix package build are two different environments. Three
+differences mattered during the 2026-11/12 dependency update -- all three are
+**green** under `cargo build`/`cargo test`/`cargo clippy` and only surfaced in
+`nix build`:
+
+| Difference | Symptom in `nix build` | Pinned down in |
+| --- | --- | --- |
+| nixpkgs' `cargo-setup-hook` exports `AWS_LC_SYS_USE_SYSTEM=1` for every Rust build, the dev shell does not. reqwest 0.13 uses aws-lc-rs as its crypto provider. | `AWS_LC_SYS_USE_SYSTEM=1 requires a system-installed AWS-LC, but none was found.` | `aws-lc` in `buildInputs` in `default.nix`, discovered via the bundled `aws-lc.pc` |
+| The sandbox has no system trust store. reqwest 0.13 takes root certificates from the system via `rustls-platform-verifier` instead of bundling `webpki-roots` into the binary. | `No CA certificates were loaded from the system` -- `ClientBuilder::build()` itself fails, hitting the WebDAV tests | `SSL_CERT_FILE` from `cacert` in `default.nix` |
+| The sandbox has no timezone database. jiff (via `tera-contrib`) reads it from the filesystem on Linux; without it even UTC cannot be resolved. | `Unknown timezone: UTC` when rendering `now()` through the `date` filter | `jiff` with `tzdb-bundle-always` in `service_impl/Cargo.toml` -- the database moves into the binary |
+
+**Rule:** before a release or a test deploy, run `nix build .#backend-oidc` and
+`nix build .#frontend` at least once. That is the path `shifty-nix` uses too,
+and it runs `cargo clippy --deny warnings` plus the full test suite inside the
+sandbox.
+
+The third point was more than a sandbox concern: a slim container without
+tzdata would have produced the same error at **runtime**, in user templates
+that use `now()`. Tera 1 did not have that property because chrono has UTC
+built in.
+
+**Nix only sees git-tracked files.** A build from a dirty working tree leaves
+out new, uncommitted files and then fails on missing modules. Commit before
+building.
+
 ## Versioning — SemVer from v2.0 onwards
 
 History:

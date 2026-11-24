@@ -37,7 +37,7 @@ version = "0.3.36"
 features = ["serde-human-readable"]
 
 [dependencies.utoipa]
-version = "5"
+version = "6"
 features = ["time", "rc_schema", "uuid"]
 
 

@@ -44,7 +44,7 @@ version = "1.44"
 features = ["full"]
 
 [dependencies.sqlx]
-version = "0.8.2"
+version = "0.9"
 features = ["runtime-tokio", "sqlite"]
 
 [dependencies.time]
@@ -72,7 +72,7 @@ http-body-util = "0.1"
 axum = "0.8.7"
 # Impersonation audit integration tests need CookieManagerLayer to inject the
 # app_session cookie into probe/impersonate routers — same version as rest/Cargo.toml.
-tower-cookies = "0.10.0"
+tower-cookies = "0.11.0"
 
 [dev-dependencies.rest-types]
 path = "../rest-types"

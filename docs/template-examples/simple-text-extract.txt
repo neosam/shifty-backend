@@ -2,7 +2,7 @@ SELECTIVE EMPLOYEE REPORT
 ========================
 
 Period: {{ billing_period.start_date }} to {{ billing_period.end_date }}
-Generated: {{ "now" | date(format="%Y-%m-%d %H:%M:%S") }}
+Generated: {{ now() | date(format="%Y-%m-%d %H:%M:%S") }}
 
 {# Define specific employee IDs and metrics you need #}
 {% set employee_john = "12345678-1234-1234-1234-123456789012" %}
@@ -31,7 +31,7 @@ John's Data ({{ person.sales_person_id }}):
   {% if person.sales_person_id == employee_jane %}
 Jane's Data ({{ person.sales_person_id }}):
     {% for value in person.values %}
-      {% if value.type starts_with "custom_extra_hours:" %}
+      {% if value.type is starting_with(pat="custom_extra_hours:") %}
   - {{ value.type | replace(from="custom_extra_hours:", to="") | title }}: {{ value.value_delta | round(precision=2) }}h
       {% elif value.type == "vacation_hours" %}
   - Vacation Hours: {{ value.value_delta | round(precision=2) }}h
@@ -58,7 +58,7 @@ COMBINED CALCULATION EXAMPLE
     {% endfor %}
   {% elif person.sales_person_id == employee_jane %}
     {% for value in person.values %}
-      {% if value.type starts_with "custom_extra_hours:" %}
+      {% if value.type is starting_with(pat="custom_extra_hours:") %}
         {% set_global jane_custom_total = jane_custom_total + value.value_delta %}
       {% endif %}
     {% endfor %}
@@ -93,7 +93,7 @@ Employee_ID,Metric_Type,Hours
     {% endfor %}
   {% elif person.sales_person_id == employee_jane %}
     {% for value in person.values %}
-      {% if value.type starts_with "custom_extra_hours:" %}
+      {% if value.type is starting_with(pat="custom_extra_hours:") %}
 {{ person.sales_person_id }},{{ value.type }},{{ value.value_delta }}
       {% endif %}
     {% endfor %}

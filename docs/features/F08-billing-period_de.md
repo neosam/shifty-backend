@@ -333,9 +333,17 @@ zusammengesucht (`billing_period_report.rs:294-320`).
 - Lädt `TextTemplate` + `BillingPeriod`.
 - Reichert die Snapshot-Daten mit `sales_person.name` und
   `is_paid`/`is_dynamic` aus `EmployeeWorkDetailsService::all` an.
-- Rendert je nach `TemplateEngine`:
-  - **Tera**: `Tera::default().add_raw_template().render()`.
-  - **MiniJinja**: `minijinja::Environment::new().render_str()`.
+- Rendert je nach `TemplateEngine`, immer mit der zentral konfigurierten
+  Engine-Instanz aus `service_impl/src/template_engine.rs`:
+  - **Tera**: `template_engine::tera_engine().add_raw_template().render()`.
+    Der Kontext läuft vorher durch `normalize_integral_floats`, damit
+    ganzzahlige Stundenwerte wie bisher ohne `.0` im Report stehen.
+  - **MiniJinja**: `template_engine::minijinja_environment().render_str()`
+    mit `minijinja::value::Serde(context)`.
+  - Warum nicht `Tera::default()`/`Environment::new()`: beide Engines haben
+    beim Major-Update 2026-12-02 Filter verloren bzw. die Zahl- und
+    Boolean-Ausgabe geändert. Siehe
+    [F10 Abschnitt 10](./F10-templates-communication_de.md).
 - NaN/Inf werden vorher zu `0.0` sanitisiert (`billing_period_report.rs:478-481`).
 
 **Dependencies:**

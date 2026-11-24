@@ -13,7 +13,27 @@ in
     version = "2.7.1-dev";
     src = src;
     nativeBuildInputs = with specificPkgs; [curl pkg-config openssl clippy];
-    buildInputs = with specificPkgs; [sqlite openssl];
+    # `aws-lc` ab Dependency-Update 2026-11-20: reqwest 0.13 benutzt Rustls mit
+    # aws-lc-rs als Crypto-Provider (vorher ring). nixpkgs' cargo-setup-hook
+    # exportiert fuer JEDEN Rust-Build `AWS_LC_SYS_USE_SYSTEM=1` und erwartet
+    # deshalb eine System-Installation von AWS-LC in den buildInputs --
+    # `aws-lc-sys` findet sie ueber die mitgelieferte `aws-lc.pc` (pkg-config
+    # steht schon oben). Fehlt das Paket, greift die Fallback-Suche nach
+    # `OPENSSL_DIR` und bricht ab:
+    #   AWS_LC_SYS_USE_SYSTEM=1 requires a system-installed AWS-LC, but none was found.
+    # ACHTUNG: In der Dev-Shell laeuft dieser Hook NICHT, dort baut aws-lc-sys
+    # aus dem Quellcode. `cargo build`/`cargo test` sind hier also kein Gate --
+    # das faellt erst in `nix build .#backend-oidc` auf, also erst im Deploy-Pfad.
+    buildInputs = with specificPkgs; [sqlite openssl aws-lc];
+    # reqwest 0.13 holt die Root-Zertifikate nicht mehr aus mitgelieferten
+    # webpki-roots, sondern ueber `rustls-platform-verifier` aus dem
+    # System-Trust-Store. Im Nix-Sandbox-Build gibt es keinen, und schon
+    # `ClientBuilder::build()` scheitert mit "No CA certificates were loaded
+    # from the system" -- das trifft die WebDAV-Tests, die einen Client gegen
+    # einen Mock-Server bauen. In Produktion liefert NixOS
+    # `/etc/ssl/certs/ca-certificates.crt`; hier reicht `cacert` fuer die
+    # Check-Phase.
+    SSL_CERT_FILE = "${specificPkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     buildFeatures = features;
     buildNoDefaultFeatures = true;
     SQLX_OFFLINE = "true";

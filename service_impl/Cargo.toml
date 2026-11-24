@@ -6,10 +6,10 @@ resolver = "2"
 
 [dependencies]
 async-trait = "0.1.80"
-base64 = "0.22"
+base64 = "0.23"
 chrono = "0.4.39"
-mockall = "0.13"
-thiserror = "1"
+mockall = "0.15"
+thiserror = "2.0"
 tokio = "1.44"
 tokio-cron = "0.1.3"
 # Phase 48 (EXP-01/EXP-03): tokio-cron-scheduler powers the PDF-Export cron
@@ -20,13 +20,20 @@ tracing = "0.1.40"
 
 # WebDAV / HTTP client for Phase 48 (Nextcloud PDF upload).
 # reqwest_dav is a thin wrapper around reqwest that adds WebDAV verbs.
-# We pin default-features=false + explicit rustls-tls to avoid pulling native-tls
+# We pin default-features=false + explicit rustls to avoid pulling native-tls
 # (openssl-sys) into the Nix build — analog to the pattern used in
 # shifty-dioxus/Cargo.toml (see memory reference_dioxus_clippy_not_gated.md
-# context). rustls-tls also satisfies threat T-48-09 (TLS spoofing mitigation:
+# context). rustls also satisfies threat T-48-09 (TLS spoofing mitigation:
 # no danger_accept_invalid_certs).
+#
+# Dependency-Update 2026-11-20: reqwest 0.12 -> 0.13. In 0.13 heisst das
+# TLS-Feature `rustls` (vorher `rustls-tls`), Rustls ist dort Default-Backend
+# und der Crypto-Provider ist aws-lc statt ring. `reqwest_dav` behaelt seinen
+# eigenen Feature-Namen `rustls-tls`, der intern auf `reqwest/rustls` mappt.
+# Beide MUESSEN auf derselben reqwest-Major liegen, sonst landen zwei
+# reqwest-Instanzen samt zwei TLS-Stacks im Binary.
 reqwest_dav = { version = "0.3", default-features = false, features = ["rustls-tls"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 
 [dependencies.printpdf]
 version = "0.7"
@@ -67,18 +74,57 @@ version = "0.6"
 path = "../dao_impl_sqlite"
 
 [dev-dependencies.sqlx]
-version = "0.8.2"
+version = "0.9"
 features = ["runtime-tokio", "sqlite"]
 
 [dependencies.time-tz]
 version = "2"
 features = ["db"]
 
+# Template-Engine-Major-Update 2026-12-02 (Nutzer-Entscheidung).
+# Tera 1.20 -> 2.4: `render_str` hat ein drittes Argument `autoescape`
+# bekommen, und die Filter, die Extra-Abhaengigkeiten brauchen, sind in das
+# `tera-contrib`-Crate ausgezogen (siehe unten). Wichtig fuer Template-Autoren:
+# undefinierte Variablen sind jetzt ein Fehler statt leerer Text, die Filter
+# `map`/`filter`/`concat`/`slice` sind entfernt, und Makros wurden durch
+# `{% component %}` ersetzt. Siehe
+# `docs/features/F10-templates-communication.md` Abschnitt "Engine-Migration".
 [dependencies.tera]
-version = "1.20.0"
+version = "2.4"
+features = ["fast"]
 
+# Haelt die Tera-1-Filtermenge verfuegbar: `date`/`now()`, `json_encode`,
+# `urlencode`/`urlencode_strict`, `striptags`/`spaceless`, `slugify`,
+# `filesizeformat`, `get_random` und den Test `matching`. Ohne dieses Crate
+# fehlen diese Filter in Tera 2 ersatzlos. Die Features sind genau die, deren
+# Filter in `template_engine.rs` registriert werden — `base64` und `format`
+# bleiben aus, weil Tera 1 sie nicht hatte.
+[dependencies.tera-contrib]
+version = "0.3"
+features = ["date", "json", "urlencode", "regex", "slug", "filesize_format", "rand"]
+
+# Reine Feature-Abhaengigkeit, im Code nicht benutzt: `tera-contrib` zieht mit
+# seinem `date`-Feature jiff 0.2 herein, und jiff liest die Zeitzonendatenbank
+# unter Linux per Default aus dem Dateisystem (`/usr/share/zoneinfo`,
+# `/etc/zoneinfo`). Fehlt die, scheitert schon `{{ now() | date(...) }}` mit
+# `Unknown timezone: UTC` -- kein Tippfehler, UTC selbst ist dann unauffindbar.
+# Aufgefallen im Nix-Sandbox-Build (kein zoneinfo), waere aber genauso in einem
+# schlanken Container passiert. Tera 1 hatte das Problem nicht, weil chrono UTC
+# fest eingebaut hat; `tzdb-bundle-always` stellt diese Eigenschaft wieder her,
+# indem die Datenbank mit ins Binary wandert (~450 KB).
+# Cargo-Feature-Unification sorgt dafuer, dass tera-contribs jiff-Instanz dieselbe
+# ist -- deshalb wirkt der Eintrag hier, obwohl kein `use jiff` existiert.
+# Die Version MUSS 0.2 bleiben: im Graph liegt zusaetzlich jiff 1.0, und nur die
+# 0.2 ist die von tera-contrib benutzte.
+[dependencies.jiff]
+version = "0.2"
+features = ["tzdb-bundle-always"]
+
+# minijinja 3 hat Serde optional gemacht; wir uebergeben den Render-Kontext als
+# `serde_json::Value`, brauchen also das `serde`-Feature explizit.
 [dependencies.minijinja]
-version = "2"
+version = "3.1"
+features = ["serde"]
 
 [dependencies.serde_json]
 version = "1.0"

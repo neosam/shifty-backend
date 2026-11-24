@@ -18,7 +18,7 @@ http = "1.4.0"
 http-body = "1.0.1"
 serde_json = "1.0.145"
 time = { version = "0.3.36", features = ["serde-human-readable"] }
-tower-cookies = "0.10.0"
+tower-cookies = "0.11.0"
 tracing = "0.1.41"
 
 [dependencies.tokio]
@@ -47,13 +47,13 @@ version = "1.0.228"
 features = ["derive", "std", "alloc", "rc"]
 
 [dependencies.utoipa]
-version = "5"
+version = "6"
 
 [dependencies.utoipa-axum]
-version = "0.2"
+version = "0.3"
 
 [dependencies.utoipa-swagger-ui]
-version = "9.0"
+version = "10.0"
 features = ["axum", "vendored"]
 
 [dependencies.thiserror]
@@ -69,7 +69,7 @@ version = "0.6.11"
 features = ["catch-panic"]
 
 [dependencies.tower-sessions]
-version = "0.14"
+version = "0.15"
 
 [dependencies.axum-oidc]
 version = "0.6"

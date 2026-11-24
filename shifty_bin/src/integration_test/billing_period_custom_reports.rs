@@ -266,7 +266,7 @@ async fn test_custom_report_with_custom_extra_hours() {
 {{% for person in billing_period.sales_persons %}}
   {{% if person.sales_person_id == \"{}\" %}}
     {{% for value in person.values %}}
-      {{% if value.type is starting_with(\"custom_extra_hours:\") %}}{{{{ value.type | replace(from=\"custom_extra_hours:\", to=\"\") | title }}}}: {{{{ value.value_delta }}}}h
+      {{% if value.type is starting_with(pat=\"custom_extra_hours:\") %}}{{{{ value.type | replace(from=\"custom_extra_hours:\", to=\"\") | title }}}}: {{{{ value.value_delta }}}}h
       {{% endif %}}
     {{% endfor %}}
   {{% endif %}}

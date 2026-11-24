@@ -142,3 +142,5 @@ pub mod person_detail_dao;
 pub mod person_directory_dao;
 #[cfg(test)]
 pub mod person_directory;
+#[cfg(test)]
+pub mod template_engine;

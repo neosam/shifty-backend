@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::json;
 use service::text_template::TemplateEngine;
-use tera::{Context, Tera};
+use tera::Context;
 use dao::TransactionDao;
 use service::billing_period::{
     BillingPeriod, BillingPeriodSalesPerson, BillingPeriodService, BillingPeriodValue,
@@ -542,12 +542,15 @@ impl<Deps: BillingPeriodReportServiceDeps> BillingPeriodReportService
         // Render using the appropriate engine
         let rendered = match text_template.template_engine {
             TemplateEngine::Tera => {
-                let mut tera = Tera::default();
+                let mut tera = crate::template_engine::tera_engine();
                 tera.add_raw_template("custom_report", &text_template.template_text)
                     .map_err(|e| {
                         tracing::error!("Failed to parse Tera template: {}", e);
                         ServiceError::InternalError
                     })?;
+                // Ganzzahlige Floats werden zu Integern, damit Tera sie wie in
+                // Tera 1 ohne `.0` ausgibt — siehe `template_engine`.
+                let context_data = crate::template_engine::normalize_integral_floats(context_data);
                 let template_context = Context::from_serialize(&context_data).map_err(|e| {
                     tracing::error!("Failed to serialize template context: {}", e);
                     ServiceError::InternalError
@@ -559,12 +562,15 @@ impl<Deps: BillingPeriodReportServiceDeps> BillingPeriodReportService
                     })?
             }
             TemplateEngine::MiniJinja => {
-                let env = minijinja::Environment::new();
-                env.render_str(&text_template.template_text, context_data)
-                    .map_err(|e| {
-                        tracing::error!("Failed to render MiniJinja template: {e:#}");
-                        ServiceError::InternalError
-                    })?
+                let env = crate::template_engine::minijinja_environment();
+                env.render_str(
+                    &text_template.template_text,
+                    minijinja::value::Serde(context_data),
+                )
+                .map_err(|e| {
+                    tracing::error!("Failed to render MiniJinja template: {e:#}");
+                    ServiceError::InternalError
+                })?
             }
         };
 

@@ -63,4 +63,4 @@ Great news! All shifts for the next three weeks are adequately staffed.
 This is an automated message from the Shifty Scheduling System.
 For questions, please contact your HR department.
 
-Generated on: {{ "now" | date(format="%Y-%m-%d at %H:%M") }}
+Generated on: {{ now() | date(format="%Y-%m-%d at %H:%M") }}

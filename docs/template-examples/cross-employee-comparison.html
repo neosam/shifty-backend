@@ -75,7 +75,7 @@
         <h1>Cross-Employee Comparison Report</h1>
         <p>Compare specific metrics across multiple employees</p>
         <p><strong>Period:</strong> {{ billing_period.start_date }} to {{ billing_period.end_date }}</p>
-        <p><strong>Generated:</strong> {{ "now" | date(format="%Y-%m-%d %H:%M:%S") }}</p>
+        <p><strong>Generated:</strong> {{ now() | date(format="%Y-%m-%d %H:%M:%S") }}</p>
     </div>
 
     {# 
@@ -94,7 +94,7 @@
     {% for target_id in target_employees %}
         {% for person in billing_period.sales_persons %}
             {% if person.sales_person_id == target_id %}
-                {% set_global employee_data = employee_data | concat([person]) %}
+                {% set_global employee_data = employee_data | concat(with=[person]) %}
             {% endif %}
         {% endfor %}
     {% endfor %}
@@ -192,7 +192,7 @@
         {% set has_custom_hours = false %}
         {% for person in employee_data %}
             {% for value in person.values %}
-                {% if value.type starts_with "custom_extra_hours:" %}
+                {% if value.type is starting_with(pat="custom_extra_hours:") %}
                     {% set_global has_custom_hours = true %}
                 {% endif %}
             {% endfor %}
@@ -213,9 +213,9 @@
                         {% set total_custom = 0 %}
                         
                         {% for value in person.values %}
-                            {% if value.type starts_with "custom_extra_hours:" %}
+                            {% if value.type is starting_with(pat="custom_extra_hours:") %}
                                 {% set custom_name = value.type | replace(from="custom_extra_hours:", to="") %}
-                                {% set_global custom_types = custom_types | concat([custom_name ~ ": " ~ (value.value_delta | round(precision=1)) ~ "h"]) %}
+                                {% set_global custom_types = custom_types | concat(with=[custom_name ~ ": " ~ (value.value_delta | round(precision=1)) ~ "h"]) %}
                                 {% set_global total_custom = total_custom + value.value_delta %}
                             {% endif %}
                         {% endfor %}
@@ -224,7 +224,7 @@
                             <td class="employee-id">{{ person.sales_person_id }}</td>
                             <td>
                                 {% if custom_types | length > 0 %}
-                                    {{ custom_types | join(", ") }}
+                                    {{ custom_types | join(sep=", ") }}
                                 {% else %}
                                     <em class="neutral">No custom hours</em>
                                 {% endif %}

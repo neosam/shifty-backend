@@ -123,13 +123,29 @@ The `type` field in the values array can be:
 - `"vacation_entitlement"` - Total vacation entitlement
 - `"custom_extra_hours:*"` - Custom hour types (e.g., "custom_extra_hours:overtime")
 
+## Engine version
+
+These examples run on **Tera 2.4** (engine value `tera`). Two things changed
+with the engine major update of 2026-12-02 that matter while writing a
+template:
+
+- An **undefined variable is a render error**, no longer empty text. Write
+  `{{ maybe or "" }}` or `{{ a?.b }}` where a value can be missing.
+- `{% macro %}` is gone; Tera 2 has `{% component %}` instead.
+
+Tera 1's filter set (`filter`, `map`, `concat`, `slice`, `date`, `slugify`, …)
+is kept available by the backend, so existing template bodies keep working.
+The complete list of what changed anyway — and the same notes for the
+`minijinja` engine — is in
+[F10 section 10](../features/F10-templates-communication.md).
+
 ## Key Tera Template Features
 
 ### Variables and Filters
 ```html
 {{ billing_period.start_date }}
 {{ value.value_delta | round(precision=2) }}
-{{ "now" | date(format="%Y-%m-%d") }}
+{{ now() | date(format="%Y-%m-%d") }}
 ```
 
 ### Loops and Conditionals
@@ -154,7 +170,7 @@ The `type` field in the values array can be:
 ### String Operations
 ```html
 {{ value.type | title | replace(from="_", to=" ") }}
-{{ value.type starts_with "custom_extra_hours:" }}
+{{ value.type is starting_with(pat="custom_extra_hours:") }}
 ```
 
 ## How to Use These Templates

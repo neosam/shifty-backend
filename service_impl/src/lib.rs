@@ -43,6 +43,7 @@ pub mod shiftplan_report;
 pub mod shortday_gate;
 pub mod slot;
 pub mod special_days;
+pub mod template_engine;
 mod test;
 pub mod text_template;
 pub mod toggle;

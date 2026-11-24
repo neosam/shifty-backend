@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Serialize;
 use service::text_template::TemplateEngine;
-use tera::{Context, Tera};
+use tera::Context;
 use uuid::Uuid;
 
 use dao::TransactionDao;
@@ -190,8 +190,10 @@ impl<Deps: BlockReportServiceDeps> BlockReportService for BlockReportServiceImpl
                 tera_context.insert("week_after_next_week", &week_after_next_week);
                 tera_context.insert("week_after_next_year", &week_after_next_year);
 
-                let mut tera = Tera::default();
-                tera.render_str(&template.template_text, &tera_context)
+                let tera = crate::template_engine::tera_engine();
+                // `autoescape = false`: Block-Reports gehen als Text, CSV und
+                // E-Mail raus. Tera 1 hat hier ebenfalls nicht escaped.
+                tera.render_str(&template.template_text, &tera_context, false)
                     .map_err(|e| {
                         ServiceError::ValidationError(Arc::new([
                             service::ValidationFailureItem::InvalidValue(Arc::from(format!(
@@ -214,16 +216,19 @@ impl<Deps: BlockReportServiceDeps> BlockReportService for BlockReportServiceImpl
                     "week_after_next_week": week_after_next_week,
                     "week_after_next_year": week_after_next_year,
                 });
-                let env = minijinja::Environment::new();
-                env.render_str(&template.template_text, context_data)
-                    .map_err(|e| {
-                        ServiceError::ValidationError(Arc::new([
-                            service::ValidationFailureItem::InvalidValue(Arc::from(format!(
-                                "Template rendering error: {}",
-                                e
-                            ))),
-                        ]))
-                    })?
+                let env = crate::template_engine::minijinja_environment();
+                env.render_str(
+                    &template.template_text,
+                    minijinja::value::Serde(context_data),
+                )
+                .map_err(|e| {
+                    ServiceError::ValidationError(Arc::new([
+                        service::ValidationFailureItem::InvalidValue(Arc::from(format!(
+                            "Template rendering error: {}",
+                            e
+                        ))),
+                    ]))
+                })?
             }
         };
 

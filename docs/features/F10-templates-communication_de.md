@@ -117,6 +117,9 @@ Session?".
   fehlt (Migration 2026-03-12). Erlaubte Werte am DAO-Rand: `tera`,
   `minijinja` — sonst `DaoError::EnumValueNotFound`
   (`dao/src/text_template.rs:16-28`).
+- Welche **Engine-Version** hinter diesen beiden Werten steckt und was das
+  Engine-Major-Update vom 2026-12-02 für bestehende Template-Bodies bedeutet,
+  steht in Abschnitt 10.
 - Soft-Delete: DAO-Queries filtern `deleted IS NULL` (Konvention laut
   Projekt-CLAUDE.md; im DAO-Impl auf gleiche Weise). **[Zu prüfen]** ob das
   Text-Template-DAO die Soft-Delete-Konvention konsistent umsetzt oder tat-
@@ -491,11 +494,125 @@ Für die zentrale Randfall-Referenz siehe
 - **2026-03-12 (aktueller Milestone)** — `template_engine` als zweiter
   Engine-Slot (`Tera` bleibt Default, `MiniJinja` neu). Kein Rückwärts-
   Kompat-Break, Alt-Rows fallen auf `tera` zurück.
+- **2026-12-02** — Engine-Major-Update: `tera` 1.20 → 2.4 (+ `tera-contrib`),
+  `minijinja` `=2.21.0` → 3.1. Der `minijinja`-Pin fiel damit weg. Die
+  Filtermenge von Tera 1 wird in `service_impl/src/template_engine.rs`
+  nachgebaut; was Template-Autoren trotzdem ändern müssen, steht in
+  Abschnitt 10.
 - Für weiteren Kontext-Read: `docs/template-examples/` (Konsum-Kette),
   `.planning/phases/…` — **[Zu prüfen]** welche konkrete Phase die
   Invitation-Migration enthalten hat (Verzeichnis-Sichtprüfung fand
   keinen offensichtlichen `invitation`-Slug; vermutlich unter dem v1.2-
   Phase-6-Slug archiviert).
+
+## 10. Engine-Versionen & Template-Migration (2026-12-02)
+
+### 10.1 Gepinnte Versionen
+
+| Crate | Version | Rolle |
+| --- | --- | --- |
+| `tera` | 2.4 (Feature `fast`) | Engine-Wert `tera` (Default) |
+| `tera-contrib` | 0.3 | Filter, die Tera 2 ausgelagert hat |
+| `minijinja` | 3.1 (Feature `serde`) | Engine-Wert `minijinja` |
+
+Alle drei in `service_impl/Cargo.toml`. Vorher: `tera` 1.20 und `minijinja`
+hart auf `=2.21.0` gepinnt.
+
+### 10.2 Warum das ein eigener Abschnitt ist
+
+Die Templates gehören den Nutzern und liegen in der **Datenbank**
+(`text_template.template_text`). Kein Test im Repo rendert sie, und kein
+Diff zeigt sie. Ein Engine-Major-Update ist deshalb ein Eingriff in
+Produktivdaten, den die Codebase nicht selbst bemerkt.
+
+Der `minijinja`-Pin existierte genau deswegen: 2.22.0 hat das Rendering von
+`none` und Booleans auf Python-Style umgestellt (`None`/`True`/`False`,
+mitsuhiko/minijinja#913). Das Update wurde am 2026-12-02 auf
+Nutzer-Entscheidung nachgezogen.
+
+### 10.3 Was das Backend abfängt
+
+`service_impl/src/template_engine.rs` ist die einzige Stelle, an der eine
+Engine-Instanz entsteht (`tera_engine()`, `minijinja_environment()`). Beide
+Konsumenten — `block_report` und `billing_period_report` — benutzen sie, damit
+dasselbe Template in jedem Report gleich rendert.
+
+Wiederhergestellt wird dort:
+
+- **Filter aus `tera-contrib` unter ihrem Tera-1-Namen:** `date`, `now()`,
+  `json_encode`, `urlencode`, `urlencode_strict`, `striptags`, `spaceless`,
+  `slugify` (Tera 2: `slug`), `filesizeformat` (Tera 2: `filesize_format`),
+  `get_random`, Test `matching`.
+- **Filter, die Tera 2 ersatzlos gelöscht hat**, als eigene Implementierung:
+  `filter(attribute=, value=)`, `map(attribute=)`, `concat(with=)`,
+  `slice(start=, end=)`, `addslashes`.
+- **Umbenennungen als Alias:** `as_str` (Tera 2: `str`), `linebreaksbr`
+  (Tera 2: `newlines_to_br`), `trim_start_matches`/`trim_end_matches`
+  (Tera 2: `trim_start(pat=)`/`trim_end(pat=)`), Test `object`
+  (Tera 2: `map`).
+- **Zahlformatierung.** Tera 2 formatiert Floats mit `{:?}` statt `{}` — mit
+  der ausdrücklichen Begründung "so integral floats keep their `.0`". Ohne
+  Gegenmaßnahme stünde in jedem Report `160.0 Stunden` statt `160 Stunden`.
+  Dagegen wirken zwei Dinge: ein eigener `round`-Filter, der ganzzahlige
+  Ergebnisse als Integer zurückgibt (und `method="common"` aus Tera 1 weiter
+  akzeptiert), und `normalize_integral_floats`, das ganzzahlige Floats im
+  Kontext des Abrechnungs-Reports zu Integern macht, bevor Tera ihn sieht.
+  Zahlenvergleiche bleiben davon unberührt, weil Tera über die
+  Zahl-Varianten hinweg numerisch vergleicht.
+- **MiniJinja-Kleinschreibung.** Ein eigener Formatter schreibt weiter
+  `true`/`false`/`none` statt `True`/`False`/`None`. Damit bleibt die
+  getestete Eigenschaft "beide Engines liefern für denselben Kontext
+  denselben Text" erhalten (`test_enriched_context_both_engines_identical`).
+
+### 10.4 Was Template-Autoren ändern müssen
+
+Das Backend kann nur Filter nachbauen, nicht die Sprache. Diese Punkte sitzen
+im Kern von Tera 2 und müssen im Template selbst geändert werden:
+
+| Vorher (Tera 1) | Jetzt (Tera 2) | Wirkung, wenn nicht geändert |
+| --- | --- | --- |
+| `{{ hey }}` bei fehlender Variable | `{{ hey or "" }}` bzw. `{{ a?.b }}` | **Render-Fehler** statt leerem Text |
+| `{{ "now" \| date(...) }}` | `{{ now() \| date(...) }}` | Render-Fehler (`"now"` ist kein Datum) |
+| `{% macro %}` / `{% import %}` | `{% component %}` / `{% endcomponent %}` | Parse-Fehler |
+| `{{ my_vec.0 }}` | `{{ my_vec[0] }}` | Parse-/Lookup-Fehler |
+| `{% if s is starting_with("a") %}` | `{% if s is starting_with(pat="a") %}` | **Parse-Fehler** — Tests nehmen nur noch Keyword-Argumente; betrifft auch `ending_with`, `containing`, `matching` |
+| `{% if x is divisibleby(3) %}` | `{% if x is divisible_by(divisor=3) %}` | Parse-Fehler (umbenannt *und* Keyword-Argument) |
+| `{% include "x" ignore missing %}` | entfällt | Parse-Fehler |
+| `{{ x \| truncate }}` ohne `length` | `truncate(length=255)` | Fehler, `length` ist Pflicht |
+| `{{ x \| int }}` / `\| float` mit Default | kein Default mehr | Fehler bei nicht konvertierbarem Wert |
+| `{{ x \| round(method="common") }}` | weiter erlaubt (eigener Filter) | — |
+| `{{ d \| date(locale="de", format="%d. %B") }}` | `format` ist bei `locale` ein UTS-35-Muster (`d. MMMM y`) | Fehler: strftime-Format mit `locale` wird abgelehnt |
+| `{{ x \| filesizeformat }}` | rechnet binär (`1 KiB`) statt dezimal (`1.02 KB`) | andere Einheit im Text |
+| `{{ arr \| first }}` auf leerem Array | gibt `none` statt leerem Text | sichtbares `none` im Text |
+
+Außerdem: `date`-Formatstrings laufen jetzt über
+[jiff](https://docs.rs/jiff/latest/jiff/fmt/strtime/index.html) statt chrono.
+Die gängigen Platzhalter (`%Y`, `%m`, `%d`, `%H`, `%M`, `%B`) sind identisch;
+exotische können abweichen.
+
+Rest-Risiko bei Zahlen: Rechnungen **im Template** liefern weiter einen Float,
+also gibt `{{ 1.5 + 1.5 }}` jetzt `3.0` statt `3`. Ein `| round` dahinter
+stellt die alte Ausgabe wieder her.
+
+### 10.5 Beispiel-Templates in `docs/`
+
+Die Beispiele unter `docs/block-report-templates/` und
+`docs/template-examples/` sind auf Tera 2 nachgezogen. Beim Durchrendern fiel
+auf, dass vier Konstrukte dort **schon unter Tera 1 ungültig** waren und nie
+gelaufen sein können: `| repeat(times=n)` (gab es nie; jetzt
+`{% for _i in range(end=n) %}`), `| concat([x])` (statt `concat(with=[x])`),
+`x starts_with "y"` (statt `x is starting_with(pat="y")`) und `| join(", ")`
+(statt `join(sep=", ")`).
+
+### 10.6 Tests
+
+`service_impl/src/test/template_engine.rs` — 27 Tests: Zahlformatierung,
+jeder nachgebaute Filter, die bewusst geänderte Undefined-Semantik, die
+MiniJinja-Kleinschreibung, und zwei Tests, die **alle Beispiel-Templates aus
+`docs/` laden**: die Block-Report-Beispiele werden gegen einen synthetischen
+Kontext gerendert, die Abrechnungs-Beispiele geparst. Damit ist der Pfad, der
+vorher nur in der Produktiv-DB existierte, wenigstens für die dokumentierten
+Vorlagen abgedeckt.
 
 ---
 

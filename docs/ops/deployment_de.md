@@ -26,6 +26,33 @@ Der Skill:
 
 **Was NICHT passiert:** Push auf den Server. Das machst du.
 
+## Build-Gate: `cargo build` ist kein Deploy-Gate
+
+Dev-Shell und Nix-Paketbau sind zwei verschiedene Umgebungen. Beim
+Dependency-Update 2026-11/12 waren drei Unterschiede relevant -- alle drei sind
+in `cargo build`/`cargo test`/`cargo clippy` **grün** und erst im
+`nix build` aufgefallen:
+
+| Unterschied | Symptom im `nix build` | Festgenagelt in |
+| --- | --- | --- |
+| nixpkgs' `cargo-setup-hook` exportiert für jeden Rust-Build `AWS_LC_SYS_USE_SYSTEM=1`, die Dev-Shell nicht. reqwest 0.13 benutzt aws-lc-rs als Crypto-Provider. | `AWS_LC_SYS_USE_SYSTEM=1 requires a system-installed AWS-LC, but none was found.` | `aws-lc` in den `buildInputs` von `default.nix`, gefunden über die mitgelieferte `aws-lc.pc` |
+| Die Sandbox hat keinen System-Trust-Store. reqwest 0.13 holt die Root-Zertifikate über `rustls-platform-verifier` aus dem System statt als `webpki-roots` aus dem Binary. | `No CA certificates were loaded from the system` -- schon `ClientBuilder::build()` scheitert, trifft die WebDAV-Tests | `SSL_CERT_FILE` aus `cacert` in `default.nix` |
+| Die Sandbox hat keine Zeitzonendatenbank. jiff (via `tera-contrib`) liest sie unter Linux aus dem Dateisystem; ohne sie ist auch UTC unauffindbar. | `Unknown timezone: UTC` beim Rendern von `now()` mit dem `date`-Filter | `jiff` mit `tzdb-bundle-always` in `service_impl/Cargo.toml` -- die Datenbank wandert ins Binary |
+
+**Regel:** Vor einem Release oder einem Test-Deploy mindestens einmal
+`nix build .#backend-oidc` und `nix build .#frontend` laufen lassen. Das ist
+der Pfad, den `shifty-nix` auch benutzt, und er führt `cargo clippy --deny
+warnings` sowie die gesamte Test-Suite in der Sandbox aus.
+
+Der dritte Punkt war mehr als ein Sandbox-Thema: ein schlanker Container ohne
+tzdata hätte denselben Fehler zur **Laufzeit** produziert, und zwar in
+Nutzer-Templates, die `now()` benutzen. Tera 1 hatte die Eigenschaft nicht,
+weil chrono UTC fest eingebaut hat.
+
+**Nix sieht nur git-getrackte Dateien.** Ein Build aus einem schmutzigen
+Arbeitsbaum lässt neue, noch nicht committete Dateien weg und scheitert dann
+an fehlenden Modulen. Vor dem Build committen.
+
 ## Versionierung — SemVer ab v2.0
 
 Historie:

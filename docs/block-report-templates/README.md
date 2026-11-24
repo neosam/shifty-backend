@@ -151,12 +151,19 @@ Each block object in the arrays contains:
 - `{% for item in array %}...{% endfor %}`: Loops
 - `| length`: Filter to get array length
 - `| filter(attribute="field", value="value")`: Filter arrays
-- `| date(format="%Y-%m-%d")`: Format dates
-- `"text" | repeat(times=number)`: Repeat text
+- `| date(format="%Y-%m-%d")`: Format dates — the input has to be a date,
+  so use `{{ now() | date(...) }}`, not `{{ "now" | date(...) }}`
+- `{% for _i in range(end=number) %}text{% endfor %}`: Repeat text
 - `| split(pat="-")`: Split string by delimiter
 - `| reverse`: Reverse array order
 - `| join(sep=".")`: Join array elements
 - `| truncate(length=8, end="")`: Truncate strings
+
+**Engine version:** these templates run on Tera 2.4. An undefined variable is
+a render error now, not empty text — write `{{ maybe or "" }}` where a value
+can be missing. Tera 1's filter set is kept available by the backend; the full
+list of what changed anyway is in
+[F10 section 10](../features/F10-templates-communication.md).
 
 ## German Date and Time Formatting
 
@@ -212,7 +219,7 @@ To add support for current user blocks, the BlockReportService would need to be 
 
 ### Manager Dashboard View
 ```tera
-STAFFING DASHBOARD - {{ "now" | date(format="%B %d, %Y") }}
+STAFFING DASHBOARD - {{ now() | date(format="%B %d, %Y") }}
 ================================================
 {% set total_gaps = unsufficiently_booked_blocks | length %}
 {% set urgent_gaps = current_week_blocks | length %}

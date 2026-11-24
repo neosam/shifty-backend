@@ -338,9 +338,17 @@ custom_hours.name)` from the three other reports
 - Loads `TextTemplate` + `BillingPeriod`.
 - Enriches the snapshot data with `sales_person.name` and
   `is_paid`/`is_dynamic` from `EmployeeWorkDetailsService::all`.
-- Renders depending on `TemplateEngine`:
-  - **Tera**: `Tera::default().add_raw_template().render()`.
-  - **MiniJinja**: `minijinja::Environment::new().render_str()`.
+- Renders depending on `TemplateEngine`, always through the centrally
+  configured engine instance from `service_impl/src/template_engine.rs`:
+  - **Tera**: `template_engine::tera_engine().add_raw_template().render()`.
+    The context passes through `normalize_integral_floats` first, so integral
+    hour values still appear without a `.0` in the report.
+  - **MiniJinja**: `template_engine::minijinja_environment().render_str()`
+    with `minijinja::value::Serde(context)`.
+  - Why not `Tera::default()`/`Environment::new()`: both engines lost filters
+    or changed their number and boolean output in the major update of
+    2026-12-02. See
+    [F10 section 10](./F10-templates-communication.md).
 - NaN/Inf are sanitised to `0.0` beforehand
   (`billing_period_report.rs:478-481`).
 

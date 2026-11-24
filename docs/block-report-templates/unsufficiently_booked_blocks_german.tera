@@ -1,6 +1,6 @@
 BERICHT ÜBER UNZUREICHEND BESETZTE SCHICHTEN
 =============================================
-Erstellt am: {{ "now" | date(format="%d.%m.%Y um %H:%M") }}
+Erstellt am: {{ now() | date(format="%d.%m.%Y um %H:%M") }}
 
 ZUSAMMENFASSUNG
 ---------------
@@ -65,13 +65,13 @@ STATISTIK NACH WOCHENTAG
 {% set saturday_count = unsufficiently_booked_blocks | filter(attribute="day_of_week", value="Saturday") | length %}
 {% set sunday_count = unsufficiently_booked_blocks | filter(attribute="day_of_week", value="Sunday") | length %}
 
-Montag:     {{ "█" | repeat(times=monday_count) }} ({{ monday_count }})
-Dienstag:   {{ "█" | repeat(times=tuesday_count) }} ({{ tuesday_count }})
-Mittwoch:   {{ "█" | repeat(times=wednesday_count) }} ({{ wednesday_count }})
-Donnerstag: {{ "█" | repeat(times=thursday_count) }} ({{ thursday_count }})
-Freitag:    {{ "█" | repeat(times=friday_count) }} ({{ friday_count }})
-Samstag:    {{ "█" | repeat(times=saturday_count) }} ({{ saturday_count }})
-Sonntag:    {{ "█" | repeat(times=sunday_count) }} ({{ sunday_count }})
+Montag:     {% for _i in range(end=monday_count) %}█{% endfor %} ({{ monday_count }})
+Dienstag:   {% for _i in range(end=tuesday_count) %}█{% endfor %} ({{ tuesday_count }})
+Mittwoch:   {% for _i in range(end=wednesday_count) %}█{% endfor %} ({{ wednesday_count }})
+Donnerstag: {% for _i in range(end=thursday_count) %}█{% endfor %} ({{ thursday_count }})
+Freitag:    {% for _i in range(end=friday_count) %}█{% endfor %} ({{ friday_count }})
+Samstag:    {% for _i in range(end=saturday_count) %}█{% endfor %} ({{ saturday_count }})
+Sonntag:    {% for _i in range(end=sunday_count) %}█{% endfor %} ({{ sunday_count }})
 {% else %}
 🎉 AUSGEZEICHNET! Alle Blöcke für die nächsten drei Wochen sind ausreichend besetzt!
 {% endif %}
