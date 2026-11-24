@@ -8,6 +8,7 @@ use crate::i18n::Key;
 use crate::service::i18n::I18N;
 use crate::service::ui_prefs::WorkingHoursLayout;
 use crate::state::employee_work_details::WorkingHoursMini;
+use crate::state::volunteer_overview::VolunteerRow;
 
 #[derive(PartialEq, Clone, Props)]
 pub struct WorkingHoursMiniOverviewProps {
@@ -18,6 +19,20 @@ pub struct WorkingHoursMiniOverviewProps {
     pub show_balance: bool,
     #[props(default = WorkingHoursLayout::Cards)]
     pub layout: WorkingHoursLayout,
+
+    /// VOL-LIST-01 (User-Entscheid 2026-12-01): die Freiwilligen stehen in
+    /// DERSELBEN Tabelle wie die bezahlten Mitarbeitenden — diese oben, die
+    /// Freiwilligen darunter —, nicht in einer zweiten Tabelle daneben.
+    ///
+    /// Leer bedeutet: kein Planner (das Backend antwortet Nicht-Plannern mit
+    /// 403 und `loader::load_volunteer_overview_for_week` macht daraus eine
+    /// leere Liste) ODER keine aktiven Freiwilligen. In beiden Faellen
+    /// entfaellt der gesamte Abschnitt inklusive Zwischenueberschrift: fuer
+    /// Nicht-Planner darf nicht einmal erkennbar sein, dass es ihn gibt.
+    /// Deshalb gibt es hier bewusst KEINEN Rollen-Check (Fat Backend, Thin
+    /// Client).
+    #[props(default)]
+    pub volunteer_rows: Rc<[VolunteerRow]>,
 
     pub on_dbl_click: EventHandler<Uuid>,
 }
@@ -61,15 +76,70 @@ pub(crate) fn signed_hours_diff(actual: f32, target: f32) -> String {
     }
 }
 
+/// VOL-LIST-01: Sortier-Schluessel einer Freiwilligen-Zeile — Erfuellungsgrad
+/// AUFSTEIGEND, Zeilen ohne Zusage zuletzt.
+///
+/// Die aufsteigende Sortierung ist der Kern des Abschnitts: der Zweck ist
+/// sichtbar zu machen, wer seine Zusage nicht traegt. Eine Namenssortierung
+/// (wie bei den bezahlten Zeilen) wuerde genau die Faelle verstecken, um die
+/// es geht.
+///
+/// "Ohne Zusage zuletzt": wer keine Zusage hinterlegt hat oder die ganze Woche
+/// abwesend ist, kann seine Zusage nicht verfehlen. Oben einsortiert waere die
+/// Person als schlechtester Fall dargestellt, obwohl ueber sie gar keine
+/// Aussage moeglich ist.
+///
+/// Rueckgabe ist ein Tupel, weil `false < true` gilt — Zeilen mit Zusage
+/// kommen damit zuerst.
+pub(crate) fn volunteer_sort_key(row: &VolunteerRow) -> (bool, f32) {
+    match row.fulfillment_pct {
+        Some(pct) => (false, pct),
+        None => (true, 0.0),
+    }
+}
+
+/// Sortiert die Freiwilligen-Zeilen fuer die Anzeige. Bei gleichem
+/// Erfuellungsgrad entscheidet der Name, damit die Reihenfolge zwischen zwei
+/// Renderings nicht springt.
+pub(crate) fn sorted_volunteer_rows(rows: &[VolunteerRow]) -> Vec<VolunteerRow> {
+    let mut out: Vec<VolunteerRow> = rows.to_vec();
+    out.sort_by(|a, b| {
+        let (a_none, a_pct) = volunteer_sort_key(a);
+        let (b_none, b_pct) = volunteer_sort_key(b);
+        a_none
+            .cmp(&b_none)
+            .then(
+                a_pct
+                    .partial_cmp(&b_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then_with(|| a.sales_person_name.cmp(&b.sales_person_name))
+    });
+    out
+}
+
+/// Anzeigetext des Erfuellungsgrads in der Auslastungs-Spalte. Ohne Zusage ein
+/// Strich statt "0 %" — "0 %" waere eine Aussage, die die Daten nicht tragen.
+pub(crate) fn volunteer_pct_text(pct: Option<f32>) -> String {
+    match pct {
+        Some(pct) => format!("{}%", pct.round() as i32),
+        None => "–".to_string(),
+    }
+}
+
 #[component]
 pub fn WorkingHoursMiniOverview(props: WorkingHoursMiniOverviewProps) -> Element {
     let mut working_hours: Vec<WorkingHoursMini> = props.working_hours.iter().cloned().collect();
     working_hours.sort_by(|a, b| a.sales_person_name.cmp(&b.sales_person_name));
+    // Die Freiwilligen werden NICHT nach Namen sortiert, sondern nach
+    // Erfuellungsgrad aufsteigend — siehe `volunteer_sort_key`.
+    let volunteer_rows = sorted_volunteer_rows(&props.volunteer_rows);
 
     match props.layout {
         WorkingHoursLayout::Cards => rsx! {
             CardsLayout {
                 rows: working_hours,
+                volunteer_rows: volunteer_rows,
                 selected_sales_person_id: props.selected_sales_person_id,
                 show_balance: props.show_balance,
                 on_dbl_click: props.on_dbl_click,
@@ -78,6 +148,7 @@ pub fn WorkingHoursMiniOverview(props: WorkingHoursMiniOverviewProps) -> Element
         WorkingHoursLayout::Table => rsx! {
             TableLayout {
                 rows: working_hours,
+                volunteer_rows: volunteer_rows,
                 selected_sales_person_id: props.selected_sales_person_id,
                 on_dbl_click: props.on_dbl_click,
             }
@@ -88,6 +159,9 @@ pub fn WorkingHoursMiniOverview(props: WorkingHoursMiniOverviewProps) -> Element
 #[derive(PartialEq, Clone, Props)]
 struct LayoutInnerProps {
     rows: Vec<WorkingHoursMini>,
+    /// Bereits nach Erfuellungsgrad sortiert (`sorted_volunteer_rows`).
+    #[props(default)]
+    volunteer_rows: Vec<VolunteerRow>,
     #[props(!optional)]
     selected_sales_person_id: Option<Uuid>,
     #[props(default = false)]
@@ -97,75 +171,146 @@ struct LayoutInnerProps {
 
 #[component]
 fn CardsLayout(props: LayoutInnerProps) -> Element {
+    let i18n = I18N.read().clone();
     rsx! {
-        div {
-            class: "grid gap-2 select-none",
-            style: "grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));",
-            for working_hour in props.rows.iter() {
-                {
-                    let sales_person_id = working_hour.sales_person_id;
-                    let actual = working_hour.actual_hours;
-                    // ANZEIGESTELLE 1 von 3 (Phase 64, PSOLL-01). TARGET ist das
-                    // Planungs-Soll: die feiertags- und abwesenheitsreduzierte ZUSAGE der
-                    // Person [D-64-05] — genau die Zahl, die ein Planer beim Verteilen von
-                    // Schichten ansieht, naemlich was die Person fuer die Woche zusagt.
-                    // Die ehrenamtliche Zusage ist deshalb enthalten; ob die Stunden bezahlt
-                    // sind, ist fuer die Planung unerheblich. Die Zahl ist auch fuer
-                    // dynamische Vertraege und fuer 0-Stunden-Vertraege mit Zusage groesser 0
-                    // und unterscheidet sich damit vom bilanzrelevanten Soll.
-                    // Das Planungs-Soll bewegt die Bilanz NICHT; das Stundenkonto bleibt die
-                    // maßgebliche Bilanzflaeche. Der Wert kommt fertig aus dem Backend, hier
-                    // wird er nur gelesen (PSOLL-02).
-                    // Das rohe dynamische Soll bleibt weiterhin untauglich als Anzeige-Ziel:
-                    // der Band-Guard (HSP-03) haelt es frei vom automatisch angerechneten
-                    // Feiertag, sodass ein derived Holiday darin nie erschiene. Das
-                    // Planungs-Soll zieht Feiertage und Abwesenheiten backend-seitig ab.
-                    // Folge fuer die Fortschrittsanzeige: Balken und Farbschwellen unten messen
-                    // ab jetzt gegen diese Bindung. Fuer feste Vertraege ist das dieselbe Zahl
-                    // wie bisher; fuer dynamische Vertraege waren sie bei einem Soll von Null
-                    // degeneriert und werden hier erstmals aussagekraeftig.
-                    let target = working_hour.planning_target_hours;
-                    let actual_hours_str = format_hours(actual, 1);
-                    let target_hours_str = format_hours(target, 1);
-                    let balance_hours_str = format_hours(working_hour.balance_hours, 1);
-                    let show_balance = props.show_balance;
-                    let is_selected = Some(sales_person_id) == props.selected_sales_person_id;
-                    let card_class = if is_selected {
-                        "flex items-center gap-[10px] bg-accent-soft border border-accent rounded-md cursor-pointer"
-                    } else {
-                        "flex items-center gap-[10px] bg-surface border border-border rounded-md cursor-pointer hover:bg-surface-alt"
-                    };
-                    let bar_class = progress_bar_class(actual, target);
-                    let hours_class = hours_text_class(actual, target);
-                    let pct = progress_bar_percent(actual, target);
-                    let bg_color = working_hour.background_color.clone();
-                    rsx! {
-                        div {
-                            class: "{card_class}",
-                            style: "padding: 10px 12px;",
-                            ondoubleclick: move |_| props.on_dbl_click.call(sales_person_id),
-                            span {
-                                class: "rounded-full flex-shrink-0",
-                                style: "width: 28px; height: 28px; background-color: {bg_color};",
-                                "aria-hidden": "true",
-                            }
-                            div { class: "flex-1 min-w-0",
-                                div { class: "text-small font-medium text-ink truncate",
-                                    "{working_hour.sales_person_name}"
+        // VOL-LIST-01 (User-Entscheid 2026-12-01): bezahlte Mitarbeitende oben,
+        // Freiwillige darunter — im Karten-Layout als zweite Gruppe unter der
+        // ersten, analog zum Abschnitt in der Tabellenansicht. Die Umschaltung
+        // zwischen Karten und Tabelle darf nicht entscheiden, OB die
+        // Freiwilligen zu sehen sind.
+        div { class: "flex flex-col gap-3",
+            div {
+                class: "grid gap-2 select-none",
+                style: "grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));",
+                for working_hour in props.rows.iter() {
+                    {
+                        let sales_person_id = working_hour.sales_person_id;
+                        let actual = working_hour.actual_hours;
+                        // ANZEIGESTELLE 1 von 3 (Phase 64, PSOLL-01). TARGET ist das
+                        // Planungs-Soll: die feiertags- und abwesenheitsreduzierte ZUSAGE der
+                        // Person [D-64-05] — genau die Zahl, die ein Planer beim Verteilen von
+                        // Schichten ansieht, naemlich was die Person fuer die Woche zusagt.
+                        // Die ehrenamtliche Zusage ist deshalb enthalten; ob die Stunden bezahlt
+                        // sind, ist fuer die Planung unerheblich. Die Zahl ist auch fuer
+                        // dynamische Vertraege und fuer 0-Stunden-Vertraege mit Zusage groesser 0
+                        // und unterscheidet sich damit vom bilanzrelevanten Soll.
+                        // Das Planungs-Soll bewegt die Bilanz NICHT; das Stundenkonto bleibt die
+                        // maßgebliche Bilanzflaeche. Der Wert kommt fertig aus dem Backend, hier
+                        // wird er nur gelesen (PSOLL-02).
+                        // Das rohe dynamische Soll bleibt weiterhin untauglich als Anzeige-Ziel:
+                        // der Band-Guard (HSP-03) haelt es frei vom automatisch angerechneten
+                        // Feiertag, sodass ein derived Holiday darin nie erschiene. Das
+                        // Planungs-Soll zieht Feiertage und Abwesenheiten backend-seitig ab.
+                        // Folge fuer die Fortschrittsanzeige: Balken und Farbschwellen unten messen
+                        // ab jetzt gegen diese Bindung. Fuer feste Vertraege ist das dieselbe Zahl
+                        // wie bisher; fuer dynamische Vertraege waren sie bei einem Soll von Null
+                        // degeneriert und werden hier erstmals aussagekraeftig.
+                        let target = working_hour.planning_target_hours;
+                        let actual_hours_str = format_hours(actual, 1);
+                        let target_hours_str = format_hours(target, 1);
+                        let balance_hours_str = format_hours(working_hour.balance_hours, 1);
+                        let show_balance = props.show_balance;
+                        let is_selected = Some(sales_person_id) == props.selected_sales_person_id;
+                        let card_class = if is_selected {
+                            "flex items-center gap-[10px] bg-accent-soft border border-accent rounded-md cursor-pointer"
+                        } else {
+                            "flex items-center gap-[10px] bg-surface border border-border rounded-md cursor-pointer hover:bg-surface-alt"
+                        };
+                        let bar_class = progress_bar_class(actual, target);
+                        let hours_class = hours_text_class(actual, target);
+                        let pct = progress_bar_percent(actual, target);
+                        let bg_color = working_hour.background_color.clone();
+                        rsx! {
+                            div {
+                                class: "{card_class}",
+                                style: "padding: 10px 12px;",
+                                ondoubleclick: move |_| props.on_dbl_click.call(sales_person_id),
+                                span {
+                                    class: "rounded-full flex-shrink-0",
+                                    style: "width: 28px; height: 28px; background-color: {bg_color};",
+                                    "aria-hidden": "true",
                                 }
-                                div {
-                                    class: "font-mono tabular-nums text-micro {hours_class}",
-                                    "{actual_hours_str} / {target_hours_str}h"
-                                    if show_balance {
-                                        span { class: "text-ink-muted ml-1", "({balance_hours_str})" }
+                                div { class: "flex-1 min-w-0",
+                                    div { class: "text-small font-medium text-ink truncate",
+                                        "{working_hour.sales_person_name}"
+                                    }
+                                    div {
+                                        class: "font-mono tabular-nums text-micro {hours_class}",
+                                        "{actual_hours_str} / {target_hours_str}h"
+                                        if show_balance {
+                                            span { class: "text-ink-muted ml-1", "({balance_hours_str})" }
+                                        }
+                                    }
+                                    div {
+                                        class: "bg-surface-2 rounded-[2px] mt-1 overflow-hidden",
+                                        style: "height: 3px;",
+                                        div {
+                                            class: "h-full {bar_class}",
+                                            style: "width: {pct}%;",
+                                        }
                                     }
                                 }
-                                div {
-                                    class: "bg-surface-2 rounded-[2px] mt-1 overflow-hidden",
-                                    style: "height: 3px;",
+                            }
+                        }
+                    }
+                }
+            }
+            if !props.volunteer_rows.is_empty() {
+                div {
+                    div { class: "text-micro font-bold text-ink-muted uppercase mb-1",
+                        "{i18n.t(Key::VolunteerOverviewTitle)}"
+                    }
+                    div {
+                        class: "grid gap-2 select-none",
+                        style: "grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));",
+                        for volunteer in props.volunteer_rows.iter() {
+                            {
+                                let sales_person_id = volunteer.sales_person_id;
+                                let actual = volunteer.entered_hours;
+                                // Zugesagte Stunden der Woche, ungekuerzt — fertig
+                                // aus dem Backend, hier nur gelesen.
+                                let target = volunteer.committed_hours;
+                                let actual_hours_str = format_hours(actual, 1);
+                                let target_hours_str = format_hours(target, 1);
+                                let pct_str = volunteer_pct_text(volunteer.fulfillment_pct);
+                                let is_selected = Some(sales_person_id) == props.selected_sales_person_id;
+                                let card_class = if is_selected {
+                                    "flex items-center gap-[10px] bg-accent-soft border border-accent rounded-md cursor-pointer"
+                                } else {
+                                    "flex items-center gap-[10px] bg-surface border border-border rounded-md cursor-pointer hover:bg-surface-alt"
+                                };
+                                let bar_class = progress_bar_class(actual, target);
+                                let hours_class = hours_text_class(actual, target);
+                                let pct = progress_bar_percent(actual, target);
+                                let bg_color = volunteer.background_color.clone();
+                                rsx! {
                                     div {
-                                        class: "h-full {bar_class}",
-                                        style: "width: {pct}%;",
+                                        class: "{card_class}",
+                                        style: "padding: 10px 12px;",
+                                        ondoubleclick: move |_| props.on_dbl_click.call(sales_person_id),
+                                        span {
+                                            class: "rounded-full flex-shrink-0",
+                                            style: "width: 28px; height: 28px; background-color: {bg_color};",
+                                            "aria-hidden": "true",
+                                        }
+                                        div { class: "flex-1 min-w-0",
+                                            div { class: "text-small font-medium text-ink truncate",
+                                                "{volunteer.sales_person_name}"
+                                            }
+                                            div {
+                                                class: "font-mono tabular-nums text-micro {hours_class}",
+                                                "{actual_hours_str} / {target_hours_str}h"
+                                                span { class: "text-ink-muted ml-1", "({pct_str})" }
+                                            }
+                                            div {
+                                                class: "bg-surface-2 rounded-[2px] mt-1 overflow-hidden",
+                                                style: "height: 3px;",
+                                                div {
+                                                    class: "h-full {bar_class}",
+                                                    style: "width: {pct}%;",
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -191,6 +336,16 @@ fn TableLayout(props: LayoutInnerProps) -> Element {
     let total_target: f32 = props.rows.iter().map(|r| r.planning_target_hours).sum();
     let total_actual_str = format_hours(total_actual, 1);
     let total_target_str = format_hours(total_target, 1);
+
+    // VOL-LIST-01: eigene Summenzeile fuer den Freiwilligen-Abschnitt. Sie wird
+    // NICHT mit der Summe der bezahlten Mitarbeitenden verrechnet — die beiden
+    // Abschnitte beantworten verschiedene Fragen ("ist die Woche besetzt?" vs.
+    // "tragen die Freiwilligen ihre Zusage?"), und eine gemeinsame Summe wuerde
+    // beide unbrauchbar machen.
+    let volunteer_total_actual: f32 = props.volunteer_rows.iter().map(|r| r.entered_hours).sum();
+    let volunteer_total_target: f32 = props.volunteer_rows.iter().map(|r| r.committed_hours).sum();
+    let volunteer_total_actual_str = format_hours(volunteer_total_actual, 1);
+    let volunteer_total_target_str = format_hours(volunteer_total_target, 1);
 
     rsx! {
         div {
@@ -330,6 +485,129 @@ fn TableLayout(props: LayoutInnerProps) -> Element {
                         }
                         td { class: "px-[14px] py-2" }
                         td { class: "px-[14px] py-2" }
+                    }
+
+                    // VOL-LIST-01 (User-Entscheid 2026-12-01): die Freiwilligen
+                    // in DERSELBEN Tabelle, unter den bezahlten Mitarbeitenden
+                    // und deren Summenzeile. Ist die Liste leer, entfaellt der
+                    // ganze Abschnitt inklusive Zwischenueberschrift — siehe
+                    // Prop-Doku `volunteer_rows`.
+                    if !props.volunteer_rows.is_empty() {
+                        tr { class: "border-t-2 border-border-strong bg-surface-alt",
+                            td { class: "px-[14px] pt-3 pb-1", colspan: "5",
+                                div { class: "text-micro font-bold text-ink-muted uppercase",
+                                    "{i18n.t(Key::VolunteerOverviewTitle)}"
+                                }
+                            }
+                        }
+                        for (idx, volunteer) in props.volunteer_rows.iter().enumerate() {
+                            {
+                                let sales_person_id = volunteer.sales_person_id;
+                                let actual = volunteer.entered_hours;
+                                // Die Spalte "Soll" traegt fuer Freiwillige die
+                                // ZUGESAGTEN Stunden der Woche, ungekuerzt
+                                // (User-Korrektur 2026-12-01: schlicht anzeigen, wie
+                                // viel jemand zugesagt hat — keine Reduktion durch
+                                // Abwesenheiten). Fertig aus dem Backend, hier nur
+                                // gelesen.
+                                let target = volunteer.committed_hours;
+                                let actual_str = format_hours(actual, 1);
+                                let target_str = format_hours(target, 1);
+                                let bar_class = progress_bar_class(actual, target);
+                                // Der Balken ist Geometrie (gedeckelt auf 100), die ANGEZEIGTE
+                                // Prozentzahl kommt dagegen fertig aus dem Backend
+                                // (`fulfillment_pct`) — sie ist die maßgebliche Groesse und
+                                // darf > 100 sein.
+                                let pct = progress_bar_percent(actual, target);
+                                let pct_str = volunteer_pct_text(volunteer.fulfillment_pct);
+                                let bg_color = volunteer.background_color.clone();
+                                let is_selected = Some(sales_person_id) == props.selected_sales_person_id;
+                                let row_class = if is_selected {
+                                    "border-t border-border bg-accent-soft cursor-pointer"
+                                } else if idx % 2 == 0 {
+                                    "border-t border-border bg-surface-2 cursor-pointer hover:bg-surface-alt"
+                                } else {
+                                    "border-t border-border bg-surface cursor-pointer hover:bg-surface-alt"
+                                };
+                                rsx! {
+                                    tr {
+                                        class: "{row_class}",
+                                        ondoubleclick: move |_| props.on_dbl_click.call(sales_person_id),
+                                        td {
+                                            class: "px-[14px] py-2",
+                                            div {
+                                                class: "flex items-center gap-[10px]",
+                                                span {
+                                                    class: "rounded-full flex-shrink-0",
+                                                    style: "width: 22px; height: 22px; background-color: {bg_color};",
+                                                    "aria-hidden": "true",
+                                                }
+                                                span { class: "font-medium text-ink truncate",
+                                                    "{volunteer.sales_person_name}"
+                                                }
+                                            }
+                                        }
+                                        td {
+                                            class: "font-mono tabular-nums px-[14px] py-2 text-right",
+                                            "{actual_str}h"
+                                        }
+                                        td {
+                                            class: "font-mono tabular-nums px-[14px] py-2 text-right text-ink-muted",
+                                            "{target_str}h"
+                                        }
+                                        td {
+                                            class: "px-[14px] py-2",
+                                            style: "min-width: 140px;",
+                                            div {
+                                                class: "flex items-center gap-2",
+                                                div {
+                                                    class: "flex-1 bg-surface-2 rounded-[3px] overflow-hidden",
+                                                    style: "height: 6px;",
+                                                    div {
+                                                        class: "h-full {bar_class}",
+                                                        style: "width: {pct}%;",
+                                                    }
+                                                }
+                                                span {
+                                                    class: "font-mono tabular-nums text-small font-normal text-ink-muted text-right",
+                                                    style: "min-width: 38px;",
+                                                    "{pct_str}"
+                                                }
+                                            }
+                                        }
+                                        // Die letzte Spalte ist das Stundenkonto
+                                        // (`balance_hours`). Freiwilligen-Stunden laufen
+                                        // nicht in die Bilanz, deshalb steht hier ein
+                                        // Strich und nicht die Wochendifferenz: eine
+                                        // Wochen-Differenz unter der Ueberschrift
+                                        // "Stundenkonto" waere eine andere Groesse als in
+                                        // den Zeilen darueber. Die Differenz ist aus Ist
+                                        // und Soll und dem Prozentwert ohnehin ablesbar.
+                                        td {
+                                            class: "font-mono tabular-nums px-[14px] py-2 text-right text-ink-muted",
+                                            "–"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        tr {
+                            class: "border-t border-border-strong bg-surface-alt",
+                            td {
+                                class: "px-[14px] py-2 font-semibold text-ink-muted",
+                                "{i18n.t(Key::WorkingHoursTableTotal)}"
+                            }
+                            td {
+                                class: "font-mono tabular-nums px-[14px] py-2 text-right font-semibold",
+                                "{volunteer_total_actual_str}h"
+                            }
+                            td {
+                                class: "font-mono tabular-nums px-[14px] py-2 text-right font-semibold text-ink-muted",
+                                "{volunteer_total_target_str}h"
+                            }
+                            td { class: "px-[14px] py-2" }
+                            td { class: "px-[14px] py-2" }
+                        }
                     }
                 }
             }
@@ -1169,5 +1447,194 @@ mod tests {
                 "arithmetic operator `{next}` directly after the planning-target field — the frontend must read it, not compute with it"
             );
         }
+    }
+
+    // ----- VOL-LIST-01: Freiwillige im selben Tabellenkoerper -----
+
+    fn make_volunteer(name: &str, committed: f32, entered: f32, pct: Option<f32>) -> VolunteerRow {
+        VolunteerRow {
+            sales_person_id: Uuid::new_v4(),
+            sales_person_name: name.into(),
+            background_color: "#cccccc".into(),
+            committed_hours: committed,
+            entered_hours: entered,
+            fulfillment_pct: pct,
+        }
+    }
+
+    /// Kernzweck des Abschnitts: der schwaechste Erfuellungsgrad steht oben.
+    /// Die bezahlten Zeilen sind nach Namen sortiert, die Freiwilligen
+    /// ausdruecklich NICHT.
+    #[test]
+    fn sorted_volunteer_rows_puts_lowest_fulfillment_first() {
+        let rows = vec![
+            make_volunteer("Vera", 6.0, 6.0, Some(100.0)),
+            make_volunteer("Kai", 6.0, 1.0, Some(16.7)),
+            make_volunteer("Sieglinde", 4.0, 0.0, Some(0.0)),
+        ];
+        let names: Vec<String> = sorted_volunteer_rows(&rows)
+            .iter()
+            .map(|r| r.sales_person_name.to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Sieglinde".to_string(),
+                "Kai".to_string(),
+                "Vera".to_string()
+            ]
+        );
+    }
+
+    /// Zeilen ohne Zusage koennen ihre Zusage nicht verfehlen und duerfen
+    /// daher nicht als schlechtester Fall oben stehen.
+    #[test]
+    fn sorted_volunteer_rows_puts_rows_without_pledge_last() {
+        let rows = vec![
+            make_volunteer("Ohne Zusage", 0.0, 3.0, None),
+            make_volunteer("Sieglinde", 4.0, 0.0, Some(0.0)),
+            make_volunteer("Vera", 6.0, 6.0, Some(100.0)),
+        ];
+        let names: Vec<String> = sorted_volunteer_rows(&rows)
+            .iter()
+            .map(|r| r.sales_person_name.to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Sieglinde".to_string(),
+                "Vera".to_string(),
+                "Ohne Zusage".to_string()
+            ]
+        );
+    }
+
+    /// Gleicher Erfuellungsgrad -> Name entscheidet, damit die Reihenfolge
+    /// zwischen zwei Renderings nicht springt.
+    #[test]
+    fn sorted_volunteer_rows_is_deterministic_on_ties() {
+        let rows = vec![
+            make_volunteer("Zoe", 4.0, 2.0, Some(50.0)),
+            make_volunteer("Anna", 4.0, 2.0, Some(50.0)),
+        ];
+        let names: Vec<String> = sorted_volunteer_rows(&rows)
+            .iter()
+            .map(|r| r.sales_person_name.to_string())
+            .collect();
+        assert_eq!(names, vec!["Anna".to_string(), "Zoe".to_string()]);
+    }
+
+    /// Ohne Zusage ein Strich — "0 %" waere eine Aussage, die die Daten nicht
+    /// tragen.
+    #[test]
+    fn volunteer_pct_text_uses_dash_without_pledge() {
+        assert_eq!(volunteer_pct_text(None), "–");
+        assert_eq!(volunteer_pct_text(Some(0.0)), "0%");
+        assert_eq!(volunteer_pct_text(Some(16.7)), "17%");
+        assert_eq!(volunteer_pct_text(Some(100.0)), "100%");
+    }
+
+    /// User-Entscheid 2026-12-01: EINE Tabelle — bezahlte Mitarbeitende oben,
+    /// Freiwillige darunter. Am gerenderten HTML geprueft, damit ein Umbau der
+    /// Quellstruktur die Reihenfolge nicht unbemerkt umdreht.
+    #[test]
+    fn table_layout_renders_volunteers_below_paid_employees() {
+        fn app() -> Element {
+            rsx! {
+                WorkingHoursMiniOverview {
+                    working_hours: Rc::from([make_row("Paula Paid", "#abc", 5.0, 10.0)].to_vec()),
+                    volunteer_rows: Rc::from(
+                        [make_volunteer("Vera Volunteer", 6.0, 6.0, Some(100.0))].to_vec(),
+                    ),
+                    selected_sales_person_id: None,
+                    layout: WorkingHoursLayout::Table,
+                    on_dbl_click: |_| {},
+                }
+            }
+        }
+        let html = render(app);
+        // Genau EIN <table>-Element: die Freiwilligen stehen im selben
+        // Tabellenkoerper, nicht in einer zweiten Tabelle darunter.
+        assert_eq!(
+            html.matches("<table").count(),
+            1,
+            "volunteers must share the single hours table: {html}"
+        );
+        let paid = html.find("Paula Paid").expect("paid row missing");
+        let heading = html.find("Volunteers").expect("volunteer heading missing");
+        let volunteer = html.find("Vera Volunteer").expect("volunteer row missing");
+        assert!(
+            paid < heading && heading < volunteer,
+            "order must be paid rows, heading, volunteer rows: {html}"
+        );
+    }
+
+    /// Leere Liste = kein Planner (Backend-403 -> leere Liste) ODER keine
+    /// aktiven Freiwilligen. Dann darf nicht einmal die
+    /// Zwischenueberschrift erscheinen, sonst waere die Existenz des
+    /// Abschnitts verraten.
+    #[test]
+    fn table_layout_hides_volunteer_section_when_empty() {
+        fn app() -> Element {
+            rsx! {
+                WorkingHoursMiniOverview {
+                    working_hours: Rc::from([make_row("Paula Paid", "#abc", 5.0, 10.0)].to_vec()),
+                    selected_sales_person_id: None,
+                    layout: WorkingHoursLayout::Table,
+                    on_dbl_click: |_| {},
+                }
+            }
+        }
+        let html = render(app);
+        assert!(
+            !html.contains("Volunteers"),
+            "volunteer heading must not render for an empty list: {html}"
+        );
+    }
+
+    /// Die Umschaltung Karten/Tabelle darf nicht entscheiden, OB die
+    /// Freiwilligen zu sehen sind.
+    #[test]
+    fn cards_layout_renders_volunteer_group_below_paid_cards() {
+        fn app() -> Element {
+            rsx! {
+                WorkingHoursMiniOverview {
+                    working_hours: Rc::from([make_row("Paula Paid", "#abc", 5.0, 10.0)].to_vec()),
+                    volunteer_rows: Rc::from(
+                        [make_volunteer("Vera Volunteer", 6.0, 6.0, Some(100.0))].to_vec(),
+                    ),
+                    selected_sales_person_id: None,
+                    layout: WorkingHoursLayout::Cards,
+                    on_dbl_click: |_| {},
+                }
+            }
+        }
+        let html = render(app);
+        let paid = html.find("Paula Paid").expect("paid card missing");
+        let volunteer = html.find("Vera Volunteer").expect("volunteer card missing");
+        assert!(paid < volunteer, "volunteer cards must come last: {html}");
+        assert!(
+            html.contains("Volunteers"),
+            "volunteer group heading missing: {html}"
+        );
+    }
+
+    #[test]
+    fn cards_layout_hides_volunteer_group_when_empty() {
+        fn app() -> Element {
+            rsx! {
+                WorkingHoursMiniOverview {
+                    working_hours: Rc::from([make_row("Paula Paid", "#abc", 5.0, 10.0)].to_vec()),
+                    selected_sales_person_id: None,
+                    layout: WorkingHoursLayout::Cards,
+                    on_dbl_click: |_| {},
+                }
+            }
+        }
+        let html = render(app);
+        assert!(
+            !html.contains("Volunteers"),
+            "volunteer group must not render for an empty list: {html}"
+        );
     }
 }

@@ -36,6 +36,7 @@
 //! (Praezedenz VAC-OFFSET-01 v1.8 — kein 403).
 
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use dao::MockTransaction;
@@ -44,6 +45,7 @@ use shifty_utils::ShiftyDate;
 use uuid::Uuid;
 
 use crate::permission::Authentication;
+use crate::sales_person::SalesPerson;
 use crate::ServiceError;
 
 /// HR-Only Voluntary-Stundenkonto-Sicht pro SalesPerson + Date-Range.
@@ -75,6 +77,41 @@ pub struct VoluntaryStats {
     pub ist_per_soll_pct: Option<f32>,
 }
 
+/// Eine Zeile der Freiwilligen-Uebersicht (VOL-LIST-01): die Identitaet der
+/// Person plus genau zwei Zahlen — was sie zugesagt hat und was eingetragen
+/// ist.
+///
+/// **Bewusst NICHT `VoluntaryStats`** (User-Korrektur 2026-12-01): das
+/// Stundenkonto in `VoluntaryStats` kuerzt sein Soll um Urlaubswochen
+/// (D-54.5-01), damit Soll und Ist dort symmetrisch bleiben. Diese Uebersicht
+/// soll dagegen schlicht anzeigen, **wie viel jemand zugesagt hat** und
+/// **wie viel eingetragen ist** — eine gekuerzte Zusage waere darauf keine
+/// Antwort. Die beiden Sichten beantworten verschiedene Fragen und laufen
+/// deshalb absichtlich getrennt.
+///
+/// Auch bewusst keine `ShortEmployeeReport`-Wiederverwendung: die
+/// Freiwilligen-Sicht traegt **nicht** die bezahlten Bilanzgroessen
+/// (`balance_hours`, `expected_hours`). Fuer eine Person mit
+/// `expected_hours == 0` sind die strukturell 0 und waeren in der Tabelle
+/// nur irrefuehrend.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolunteerStatsEntry {
+    pub sales_person: Arc<SalesPerson>,
+    /// Zugesagte freiwillige Stunden im Zeitraum, **ungekuerzt** —
+    /// `committed_voluntary_plain_in_range`. Keine Absence-Reduktion, kein
+    /// Feiertagsabzug.
+    pub committed_hours: f32,
+    /// Eingetragene freiwillige Stunden im Zeitraum: der automatisch
+    /// berechnete `EmployeeReport::volunteer_hours` (User-Entscheid
+    /// 2026-12-01) — Shiftplan-Cap-Ueberlauf PLUS manuelle
+    /// VolunteerWork-ExtraHours PLUS Stunden ohne Vertragszeile.
+    pub entered_hours: f32,
+    /// `entered_hours / committed_hours * 100`. `None`, wenn keine Zusage
+    /// vorliegt — ein Prozentwert ohne Bezugsgroesse waere bedeutungslos,
+    /// und "0 %" waere eine Aussage, die die Daten nicht tragen.
+    pub fulfillment_pct: Option<f32>,
+}
+
 #[automock(type Context=(); type Transaction=MockTransaction;)]
 #[async_trait]
 pub trait VoluntaryStatsService {
@@ -96,4 +133,32 @@ pub trait VoluntaryStatsService {
         context: Authentication<Self::Context>,
         tx: Option<Self::Transaction>,
     ) -> Result<VoluntaryStats, ServiceError>;
+
+    /// Freiwilligen-Uebersicht fuer einen Zeitraum (VOL-LIST-01).
+    ///
+    /// Liefert je aktiver, unbezahlter Person (`!is_paid && !inactive`) eine
+    /// Zeile mit zwei Zahlen: zugesagt und eingetragen (siehe
+    /// [`VolunteerStatsEntry`]). Das ist absichtlich **nicht** das
+    /// Stundenkonto-Aggregat von `get_voluntary_stats` — dessen Soll ist um
+    /// Urlaubswochen gekuerzt, was fuer eine reine Zusage-Anzeige die falsche
+    /// Groesse waere (User-Korrektur 2026-12-01).
+    ///
+    /// Permission: `SHIFTPLANNER_PRIVILEGE`, und zwar als **403**, nicht als
+    /// Feld-Redaktion. Begruendung: `get_voluntary_stats` redigiert auf
+    /// `None`, weil dort eine einzelne Zeile in einer ansonsten erlaubten
+    /// Detailseite steckt. Hier ist die Liste selbst der geschuetzte
+    /// Gegenstand — eine Liste aus lauter `None`-Zeilen wuerde die Namen der
+    /// Freiwilligen weiterhin preisgeben.
+    ///
+    /// Abgrenzung zum `hr`-Gate von `get_voluntary_stats`: `hr` und
+    /// `shiftplanner` sind getrennte Privilegien. Eine HR-Person ohne
+    /// Planner-Rolle sieht diese Liste daher NICHT, obwohl sie dieselben
+    /// Zahlen pro Person sehen darf (User-Entscheid 2026-12-01).
+    async fn get_volunteer_stats_for_all(
+        &self,
+        from_date: ShiftyDate,
+        to_date: ShiftyDate,
+        context: Authentication<Self::Context>,
+        tx: Option<Self::Transaction>,
+    ) -> Result<Arc<[VolunteerStatsEntry]>, ServiceError>;
 }

@@ -66,9 +66,25 @@ Cross-Entity-Invarianten:
 - `BillingPeriodReportService` — Snapshot-Erzeugung.
 - `VoluntaryStatsService` — Read-only F1/F2-Aggregat auf Basis von
   `ExtraHoursService` + `EmployeeWorkDetailsService` +
-  `SalesPersonService` (v2.6 Phase 54). HR-only via API-Level
-  None-Redaktion (Non-HR erhält alle Felder `None`, kein 403).
-  Siehe Feature [F14](../features/F14-rebooking.md).
+  `SalesPersonService` (v2.6 Phase 54). **Zwei Methoden mit
+  unterschiedlichen Gates:**
+  - `get_voluntary_stats` (eine Person) — HR-only via API-Level
+    None-Redaktion (Non-HR erhält alle Felder `None`, kein 403).
+  - `get_volunteer_stats_for_all` (Liste, VOL-LIST-01) — `shiftplanner`
+    als echtes **403**. Die Liste selbst ist der geschützte Gegenstand;
+    eine Liste aus `None`-Zeilen würde die Namen der Freiwilligen
+    weiterhin preisgeben. `hr` und `shiftplanner` sind getrennt — HR
+    ohne Planner-Rolle sieht die Liste nicht.
+
+  Die beiden Methoden rechnen **absichtlich getrennt**: `get_voluntary_stats`
+  liefert über den privaten Baustein `compute_stats` das
+  Freiwilligen-**Stundenkonto**, dessen Soll in Urlaubswochen auf 0 gekürzt
+  wird (D-54.5-01). `get_volunteer_stats_for_all` zeigt dagegen schlicht die
+  **ungekürzte Zusage** neben den eingetragenen Stunden
+  (`committed_voluntary_plain_in_range`, User-Korrektur 2026-12-01) — für eine
+  Zusage-Anzeige wäre ein gekürztes Soll die falsche Größe.
+  Siehe Feature [F14](../features/F14-rebooking.md) und
+  [F07 §5.1](../features/F07-reporting-balance_de.md).
 - `RebookingReconciliationService` — F3/F5-Rebooking-Write-Orchestrator
   (v2.6 Phase 55). Besitzt den einzigen internen Pair-Write-Path,
   geteilt von der F3-manuellen-One-Shot- und der F5-approve-Lifecycle.

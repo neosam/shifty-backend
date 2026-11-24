@@ -855,11 +855,100 @@ All reporting endpoints are mounted under `/report/`
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/report/?year=…&until_week=…` | Short report of all paid employees in the year up to week N | Query: `ReportRequest { year, until_week }` | `Vec<ShortEmployeeReportTO>` | 401, 403, 500 |
 | `GET` | `/report/{id}?year=…&until_week=…` | Full employee report incl. `by_week` | Path: `Uuid`, query see above | `EmployeeReportTO` | 401, 403 (neither HR nor self), 500 |
-| `GET` | `/report/week/{year}/{calendar_week}` | Short report of all persons in ONE calendar week | Path: `(year, week)` | `Vec<ShortEmployeeReportTO>` | 500 |
+| `GET` | `/report/week/{year}/{calendar_week}` | Short report of all **paid** persons in ONE calendar week (`is_paid` filter, Phase 17 / D-06) | Path: `(year, week)` | `Vec<ShortEmployeeReportTO>` | 500 |
+| `GET` | `/report/volunteers/week/{year}/{calendar_week}` | Volunteer overview for ONE calendar week — the complement of the row above (VOL-LIST-01) | Path: `(year, week)` | `Vec<VolunteerStatsEntryTO>` | 403 planner-only, 500 |
 | `GET` | `/report/{id}/weekly-statistics` | Avg worked hours/week (current year up to current calendar week) | Path: `Uuid` | `EmployeeWeeklyStatisticsTO` | 403 HR-only, 500 |
 | `GET` | `/report/{id}/attendance-statistics?year=…&until_week=…` | Per-weekday attendance distribution (7 entries Mo..Su) | Path + query | `Option<EmployeeAttendanceStatisticsTO>` (currently always `Some`) | 403 HR-only, 500 |
 | `GET` | `/blocks/{from_year}/{from_week}/{until_year}/{until_week}` | Blocks of the current user in the range | Path 4× | `Vec<BlockTO>` | 401, 403, 500 |
 | `GET` | `/block-report/{template_id}` | Renders template with the 3-week blocks | Path: `Uuid` | `text/plain` (String) | 401, 403 HR-only, 404, 500 |
+
+### 5.1 Volunteer overview (VOL-LIST-01)
+
+`GET /report/volunteers/week/{year}/{calendar_week}` is the **mirror image**
+of `GET /report/week/{year}/{calendar_week}`: the latter filters on
+`is_paid` down to paid employees (Phase 17 / D-06, `reporting.rs:1231`),
+this route returns exactly the complement — active unpaid persons
+(`!is_paid && !inactive`).
+
+**Range:** the handler translates the ISO week into the real date range
+Monday..Sunday, because the aggregation computes day-based pro rata.
+Deliberately **no** second week semantics inside the service.
+
+**Content: exactly two numbers.** Per person, `VolunteerStatsEntry` carries
+`committed_hours` (pledged) and `entered_hours` (entered), plus
+`fulfillment_pct` as the ratio of the two. This is deliberately **not**
+`VoluntaryStats`:
+
+| | Volunteer overview (VOL-LIST-01) | Hours account (`get_voluntary_stats`) |
+| --- | --- | --- |
+| Pledge | `committed_voluntary_plain_in_range` — **unreduced** | `committed_voluntary_target_in_range` — **0** in absence weeks (D-54.5-01) |
+| Question | "How much did the person pledge, how much is entered?" | "Does the volunteer account balance over the range?" |
+| Gate | `shiftplanner`, 403 | `hr`, `None` redaction |
+
+The two quantities are a **user decision of 2026-12-01 (correction)**: the
+overview shows the pledge exactly as recorded. A pledge reduced by vacation
+does not answer the first question — a person with recorded vacation
+therefore appears with their full pledge and 0 entered hours. Merging the two
+paths would make one of the views wrong; `compute_stats` therefore stays
+reserved for the hours account.
+
+The entered value (`entered_hours`) is the automatically computed
+`volunteer_hours` of the range report: shiftplan cap overflow PLUS manual
+`VolunteerWork` extra hours PLUS hours without a contract row — the same
+value as the OVERALL "volunteering" figure on the employee detail page.
+
+> **Configuration trap:** for a volunteer's booked shiftplan hours to land in
+> the entered value at all, their `employee_work_details` row must carry
+> `cap_planned_hours_to_expected = true` with `expected_hours = 0` — then
+> `apply_weekly_cap` (`reporting.rs:417`) turns every booked hour into
+> `auto_volunteer_hours`. Without the cap the dynamic-contract rule applies
+> (target = actual) and the hours land in the **paid** account, leaving the
+> entered value at 0 even though the person did work.
+
+**Permission:** `SHIFTPLANNER_PRIVILEGE`, as a **403** rather than field
+redaction. This deliberately differs from `get_voluntary_stats`, which
+redacts non-HR callers to all-`None`: there a single row sits inside an
+otherwise permitted detail page, whereas here the **list itself** is the
+protected object — a list of `None` rows would still leak the volunteers'
+names.
+
+**`hr` vs `shiftplanner`:** these are separate privileges. An HR user without
+the planner role does **not** see this list, even though they may see the
+same per-person numbers via `/report/{id}/voluntary-stats` (user decision
+2026-12-01).
+
+**Frontend:** The volunteers live in the **same** table as the paid
+employees — `WorkingHoursMiniOverview`, prop `volunteer_rows` — as their own
+section below the paid rows and their total row, with a sub-heading and a
+total row of their own (user decision 2026-12-01: one table, not a second one
+next to it). This holds in **both** layouts of the toggle: in the table view
+as a section inside the same `tbody`, in the card layout as a second card
+group below the first — the toggle must not decide _whether_ the volunteers
+are visible.
+
+Column semantics: the volunteer rows use the working-hours table's own column
+headers. **Actual** = `entered_hours`, **Target** = `committed_hours`, i.e.
+the unreduced pledge — compatible with the paid rows' planning target, which
+also contains the voluntary pledge [D-64-05]. **Utilization** shows the
+backend's `fulfillment_pct` (a dash instead of "0 %" when there is no
+pledge); the bar next to it is geometry only and capped at 100. The trailing
+**Balance** column (`balance_hours`) stays a dash for volunteers: volunteer
+hours do not enter the balance, and a weekly difference under that heading
+would be a different quantity than in the rows above.
+
+There is **no** explanatory text below the section: the "Volunteers"
+sub-heading is enough, anything more is noise below the shiftplan (user
+feedback 2026-12-01).
+
+No role check in the client (fat backend, thin client) — the loader turns 403
+into an empty list, and for an empty list the whole section disappears
+including its sub-heading: a non-planner must not even be able to tell that it
+exists. Inside the section, sorting is by fulfilment **ascending** (the paid
+rows stay sorted by name); rows without a pledge go last, because they cannot
+miss a pledge they do not have.
+
+No new `Dioxus.toml` proxy entry needed: `/report` is registered there as a
+prefix and covers the sub-path.
 
 DTOs (wire format):
 

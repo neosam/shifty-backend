@@ -14,7 +14,7 @@ use rest_types::{
     SalesPersonUnavailableTO, ShiftplanTO,
     ShortEmployeeReportTO, SlotTO, SpecialDayTO, TextTemplateTO, UpdateTextTemplateRequestTO,
     UserRole, UserTO, VacationBalanceTO, VacationEntitlementOffsetTO, VacationPayloadTO,
-    VoluntaryStatsTO, WeekMessageTO, WeekStatusTO, WeeklySummaryTO,
+    VoluntaryStatsTO, VolunteerStatsEntryTO, WeekMessageTO, WeekStatusTO, WeeklySummaryTO,
 };
 use tracing::info;
 use uuid::Uuid;
@@ -848,6 +848,31 @@ pub async fn get_working_hours_for_week(
 ) -> Result<Rc<[ShortEmployeeReportTO]>, reqwest::Error> {
     info!("Fetching working hours for week {week} of year {year}");
     let url = format!("{}/report/week/{}/{}", config.backend, year, week);
+    let response = reqwest::get(url).await?;
+    response.error_for_status_ref()?;
+    let res = response.json().await?;
+    info!("Fetched");
+    Ok(res)
+}
+
+/// VOL-LIST-01: Freiwilligen-Uebersicht einer ISO-Woche.
+///
+/// Gegenstueck zu `get_working_hours_for_week`, das ueber
+/// `GET /report/week/{year}/{week}` ausschliesslich BEZAHLTE Mitarbeitende
+/// liefert (`is_paid`-Filter im Backend). Diese Route liefert die Gegenmenge.
+///
+/// 403 fuer Nicht-Planner ist der Normalfall, kein Fehler im Sinne der UI —
+/// der Aufrufer in `loader` wandelt ihn in eine leere Liste.
+pub async fn get_volunteer_week_report(
+    config: Config,
+    year: u32,
+    week: u8,
+) -> Result<Rc<[VolunteerStatsEntryTO]>, reqwest::Error> {
+    info!("Fetching volunteer overview for week {week} of year {year}");
+    let url = format!(
+        "{}/report/volunteers/week/{}/{}",
+        config.backend, year, week
+    );
     let response = reqwest::get(url).await?;
     response.error_for_status_ref()?;
     let res = response.json().await?;

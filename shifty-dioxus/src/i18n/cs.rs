@@ -1631,4 +1631,8 @@ pub fn add_i18n_cs(i18n: &mut I18n<Key, Locale>) {
         Key::RebookingSuggestionEmpty,
         "Žádný otevřený návrh.",
     );
+
+    // VOL-LIST-01: Freiwilligen-Uebersicht unter dem Schichtplan
+    i18n.add_text(Locale::Cs, Key::VolunteerOverviewTitle, "Dobrovolníci");
+
 }

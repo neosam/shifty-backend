@@ -30,8 +30,8 @@ use service::employee_work_details::EmployeeWorkDetails;
 use shifty_utils::{DayOfWeek, ShiftyDate};
 
 use crate::reporting::{
-    committed_voluntary_prorata_for_week, committed_voluntary_target_in_range,
-    contract_weeks_count_in_range,
+    committed_voluntary_plain_in_range, committed_voluntary_prorata_for_week,
+    committed_voluntary_target_in_range, contract_weeks_count_in_range,
 };
 use service::reporting::{GroupedReportHours, voluntary_hours_per_volunteered_week};
 
@@ -644,6 +644,78 @@ fn f1_active_week_outside_contract_weeks_counts_regardless_of_cwh() {
     assert!(
         (per_week - 15.0).abs() < 1e-3,
         "1 contract week + 1 active non-contract week => 30/2 = 15.0, got {per_week}"
+    );
+}
+
+// ── VOL-LIST-01: angezeigte Zusage (ohne Reduktion) ─────────────────────────
+
+/// Ganze ISO-Woche Mo..So mit durchgehendem Vertrag: die angezeigte Zusage ist
+/// genau `committed_voluntary`.
+#[test]
+fn plain_pledge_full_week_equals_committed_voluntary() {
+    let sp = Uuid::new_v4();
+    let wh = vec![make_working_hours(sp, (2026, 1), (2026, 52), 0.0, 7.0)];
+    let got = committed_voluntary_plain_in_range(
+        &wh,
+        ShiftyDate::from_ymd(2026, 11, 30).unwrap(),
+        ShiftyDate::from_ymd(2026, 12, 6).unwrap(),
+    );
+    assert!((got - 7.0).abs() < 1e-3, "expected 7.0, got {got}");
+}
+
+/// Teil-Range: tages-genau pro-rata, damit eine angebrochene Woche nicht die
+/// volle Zusage behauptet. 7.0h/Woche ueber 3 Tage = 3.0h.
+#[test]
+fn plain_pledge_partial_range_is_prorated_per_day() {
+    let sp = Uuid::new_v4();
+    let wh = vec![make_working_hours(sp, (2026, 1), (2026, 52), 0.0, 7.0)];
+    let got = committed_voluntary_plain_in_range(
+        &wh,
+        ShiftyDate::from_ymd(2026, 11, 30).unwrap(),
+        ShiftyDate::from_ymd(2026, 12, 2).unwrap(),
+    );
+    assert!((got - 3.0).abs() < 1e-3, "expected 3.0, got {got}");
+}
+
+/// Ohne Vertragszeile gibt es keine Zusage — 0.0, nicht etwa ein Fallback auf
+/// die Vertragsstunden.
+#[test]
+fn plain_pledge_without_contract_is_zero() {
+    let got = committed_voluntary_plain_in_range(
+        &[],
+        ShiftyDate::from_ymd(2026, 11, 30).unwrap(),
+        ShiftyDate::from_ymd(2026, 12, 6).unwrap(),
+    );
+    assert_eq!(got, 0.0);
+}
+
+/// Der Kern der User-Korrektur, auf der reinen Funktion festgehalten: die
+/// angezeigte Zusage kennt gar keine Absences — sie nimmt keine entgegen.
+/// `committed_voluntary_target_in_range` (Stundenkonto-Soll) kuerzt dieselbe
+/// Woche dagegen auf 0. Beide Zahlen muessen sich hier unterscheiden.
+#[test]
+fn plain_pledge_and_account_target_differ_in_an_absence_week() {
+    let sp = Uuid::new_v4();
+    let wh = vec![make_working_hours(sp, (2026, 1), (2026, 52), 0.0, 7.0)];
+    let absences = vec![make_absence(
+        sp,
+        date!(2026 - 11 - 30),
+        date!(2026 - 12 - 06),
+        AbsenceCategory::Vacation,
+    )];
+    let from = ShiftyDate::from_ymd(2026, 11, 30).unwrap();
+    let to = ShiftyDate::from_ymd(2026, 12, 6).unwrap();
+
+    let plain = committed_voluntary_plain_in_range(&wh, from, to);
+    let account = committed_voluntary_target_in_range(&wh, from, to, &absences);
+
+    assert!(
+        (plain - 7.0).abs() < 1e-3,
+        "displayed pledge must stay 7.0, got {plain}"
+    );
+    assert!(
+        account.abs() < 1e-3,
+        "account target must be reduced to 0.0, got {account}"
     );
 }
 
@@ -1476,5 +1548,300 @@ mod service_tests {
         // aufgerufen werden muessen, waere der Test bereits gepanikt.
         assert!(result.soll_total.is_none());
         assert!(result.contract_weeks.is_none());
+    }
+
+    // ── VOL-LIST-01: Freiwilligen-Uebersicht (Listen-Variante) ──────────────
+    //
+    // Die Tests pinnen die drei Eigenschaften, die die Tabelle tragen:
+    // (1) Planner-Gate als echter 403, nicht als Feld-Redaktion,
+    // (2) das Freiwilligen-Praedikat (unbezahlt UND aktiv),
+    // (3) dass Zusage/Ist/Delta aus demselben Baustein kommen wie die
+    //     per-Person-Route — `compute_stats`.
+
+    fn make_person(id: Uuid, name: &'static str, is_paid: bool, inactive: bool) -> SalesPerson {
+        SalesPerson {
+            id,
+            name: Arc::from(name),
+            background_color: Arc::from("#123456"),
+            is_paid: Some(is_paid),
+            inactive,
+            deleted: None,
+            version: Uuid::nil(),
+        }
+    }
+
+    /// Non-Planner bekommt `Forbidden` — und zwar OHNE dass vorher Daten
+    /// geladen werden. Alle anderen Mocks setzen bewusst keine Expects:
+    /// jeder Zugriff wuerde den Test als Panik beenden. Das pinnt zugleich
+    /// die Abgrenzung zur per-Person-Route, die stattdessen auf `None`
+    /// redigiert (eine Liste aus None-Zeilen wuerde die Namen verraten).
+    #[tokio::test]
+    async fn volunteer_list_denies_non_shiftplanner() {
+        let mut permission_service = MockPermissionService::new();
+        permission_service
+            .expect_check_permission()
+            .returning(|_, _| Err(ServiceError::Forbidden));
+
+        let mut transaction_dao = dao::MockTransactionDao::new();
+        transaction_dao
+            .expect_use_transaction()
+            .returning(|_| Ok(dao::MockTransaction));
+        transaction_dao.expect_commit().returning(|_| Ok(()));
+
+        let svc: VoluntaryStatsServiceImpl<TestDeps> = VoluntaryStatsServiceImpl {
+            reporting_service: Arc::new(MockReportingService::new()),
+            employee_work_details_service: Arc::new(MockEmployeeWorkDetailsService::new()),
+            sales_person_service: Arc::new(MockSalesPersonService::new()),
+            absence_service: Arc::new(MockAbsenceService::new()),
+            permission_service: Arc::new(permission_service),
+            transaction_dao: Arc::new(transaction_dao),
+        };
+
+        let from = ShiftyDate::from_ymd(2026, 11, 30).unwrap();
+        let to = ShiftyDate::from_ymd(2026, 12, 6).unwrap();
+        let result = svc
+            .get_volunteer_stats_for_all(from, to, Authentication::Context(()), None)
+            .await;
+
+        assert!(
+            matches!(result, Err(ServiceError::Forbidden)),
+            "non-shiftplanner must get Forbidden, got {:?}",
+            result.map(|r| r.len())
+        );
+    }
+
+    /// Das Freiwilligen-Praedikat: nur `!is_paid && !inactive`. Bezahlte
+    /// bleiben draussen (sie stehen in der bestehenden Stundentabelle),
+    /// Inaktive bleiben in BEIDEN Tabellen draussen — dieselbe Semantik wie
+    /// `grouped_selectable` auf der Abwesenheits-Seite (D-27-01).
+    #[tokio::test]
+    async fn volunteer_list_includes_only_active_unpaid() {
+        let volunteer = Uuid::new_v4();
+        let people = vec![
+            make_person(volunteer, "Freiwillig aktiv", false, false),
+            make_person(Uuid::new_v4(), "Bezahlt aktiv", true, false),
+            make_person(Uuid::new_v4(), "Freiwillig inaktiv", false, true),
+            make_person(Uuid::new_v4(), "Bezahlt inaktiv", true, true),
+        ];
+
+        let mut permission_service = MockPermissionService::new();
+        permission_service
+            .expect_check_permission()
+            .returning(|_, _| Ok(()));
+
+        let all: Arc<[SalesPerson]> = Arc::from(people.clone());
+        let mut sales_person_service = MockSalesPersonService::new();
+        sales_person_service
+            .expect_get_all()
+            .returning(move |_, _| Ok(all.clone()));
+        let mut reporting_service = MockReportingService::new();
+        let sp_for_report = people[0].clone();
+        reporting_service
+            .expect_get_report_for_employee_range()
+            .returning(move |_, _, _, _, _, _| Ok(make_report(sp_for_report.clone(), 0.0)));
+
+        let empty_wh: Arc<[EmployeeWorkDetails]> = Arc::from(Vec::new());
+        let mut employee_work_details_service = MockEmployeeWorkDetailsService::new();
+        employee_work_details_service
+            .expect_find_by_sales_person_id()
+            .returning(move |_, _, _| Ok(empty_wh.clone()));
+
+        let mut transaction_dao = dao::MockTransactionDao::new();
+        transaction_dao
+            .expect_use_transaction()
+            .returning(|_| Ok(dao::MockTransaction));
+        transaction_dao.expect_commit().returning(|_| Ok(()));
+
+        let svc: VoluntaryStatsServiceImpl<TestDeps> = VoluntaryStatsServiceImpl {
+            reporting_service: Arc::new(reporting_service),
+            employee_work_details_service: Arc::new(employee_work_details_service),
+            sales_person_service: Arc::new(sales_person_service),
+            // Keine Absence-Expectation: der Listen-Pfad laedt keine
+            // Abwesenheiten (siehe `volunteer_list_pledge_is_not_reduced_by_absence`).
+            absence_service: Arc::new(MockAbsenceService::new()),
+            permission_service: Arc::new(permission_service),
+            transaction_dao: Arc::new(transaction_dao),
+        };
+
+        let from = ShiftyDate::from_ymd(2026, 11, 30).unwrap();
+        let to = ShiftyDate::from_ymd(2026, 12, 6).unwrap();
+        let result = svc
+            .get_volunteer_stats_for_all(from, to, Authentication::Context(()), None)
+            .await
+            .expect("shiftplanner must succeed");
+
+        assert_eq!(result.len(), 1, "only the active unpaid person must appear");
+        assert_eq!(result[0].sales_person.id, volunteer);
+        assert_eq!(&*result[0].sales_person.name, "Freiwillig aktiv");
+    }
+
+    /// Die Zeile traegt genau zwei Zahlen: zugesagt und eingetragen, plus den
+    /// Erfuellungsgrad als Verhaeltnis der beiden.
+    /// Fixture: Zusage 7.0h/Woche (= 1.0h/Tag pro-rata) ueber die ganze
+    /// Woche Mo..So, eingetragen 3.0h.
+    #[tokio::test]
+    async fn volunteer_list_carries_pledge_and_entered_hours() {
+        let volunteer = Uuid::new_v4();
+        let person = make_person(volunteer, "Kai Kaumda", false, false);
+
+        let mut permission_service = MockPermissionService::new();
+        permission_service
+            .expect_check_permission()
+            .returning(|_, _| Ok(()));
+
+        let all: Arc<[SalesPerson]> = Arc::from(vec![person.clone()]);
+        let mut sales_person_service = MockSalesPersonService::new();
+        sales_person_service
+            .expect_get_all()
+            .returning(move |_, _| Ok(all.clone()));
+        let mut reporting_service = MockReportingService::new();
+        let sp_for_report = person.clone();
+        reporting_service
+            .expect_get_report_for_employee_range()
+            .returning(move |_, _, _, _, _, _| Ok(make_report(sp_for_report.clone(), 3.0)));
+
+        // Zusage 7.0h/Woche, Vertrag ueber das ganze Jahr in Kraft.
+        let wh: Arc<[EmployeeWorkDetails]> = Arc::from(vec![make_working_hours(
+            volunteer,
+            (2026, 1),
+            (2026, 52),
+            0.0,
+            7.0,
+        )]);
+        let mut employee_work_details_service = MockEmployeeWorkDetailsService::new();
+        employee_work_details_service
+            .expect_find_by_sales_person_id()
+            .returning(move |_, _, _| Ok(wh.clone()));
+
+        let mut transaction_dao = dao::MockTransactionDao::new();
+        transaction_dao
+            .expect_use_transaction()
+            .returning(|_| Ok(dao::MockTransaction));
+        transaction_dao.expect_commit().returning(|_| Ok(()));
+
+        let svc: VoluntaryStatsServiceImpl<TestDeps> = VoluntaryStatsServiceImpl {
+            reporting_service: Arc::new(reporting_service),
+            employee_work_details_service: Arc::new(employee_work_details_service),
+            sales_person_service: Arc::new(sales_person_service),
+            // Keine Absence-Expectation: der Listen-Pfad laedt keine
+            // Abwesenheiten (siehe `volunteer_list_pledge_is_not_reduced_by_absence`).
+            absence_service: Arc::new(MockAbsenceService::new()),
+            permission_service: Arc::new(permission_service),
+            transaction_dao: Arc::new(transaction_dao),
+        };
+
+        let from = ShiftyDate::from_ymd(2026, 11, 30).unwrap();
+        let to = ShiftyDate::from_ymd(2026, 12, 6).unwrap();
+        let result = svc
+            .get_volunteer_stats_for_all(from, to, Authentication::Context(()), None)
+            .await
+            .expect("shiftplanner must succeed");
+
+        assert_eq!(result.len(), 1);
+        let entry = &result[0];
+        assert!(
+            (entry.committed_hours - 7.0).abs() < 1e-3,
+            "7.0h pledge over a full Mon..Sun week must be 7.0, got {}",
+            entry.committed_hours
+        );
+        assert!(
+            (entry.entered_hours - 3.0).abs() < 1e-3,
+            "entered hours must be 3.0, got {}",
+            entry.entered_hours
+        );
+        let pct = entry
+            .fulfillment_pct
+            .expect("pct must be set when there is a pledge");
+        assert!(
+            (pct - (3.0 / 7.0 * 100.0)).abs() < 1e-2,
+            "fulfilment must be 3/7, got {pct}"
+        );
+    }
+
+    /// User-Korrektur 2026-12-01: die ANGEZEIGTE Zusage wird **nicht**
+    /// gekuerzt. Das unterscheidet diese Liste vom Stundenkonto-Soll in
+    /// `get_voluntary_stats`, das in Urlaubswochen auf 0 geht (D-54.5-01).
+    ///
+    /// Die Zusicherung steckt im Mock-Setup: der `MockAbsenceService` hat
+    /// **keine** Expectation. Wuerde der Listen-Pfad Absences laden —
+    /// der erste Schritt zu einer Kuerzung —, wuerde der Mock panicken und
+    /// dieser Test fehlschlagen. Die reine Gegenprobe (gekuerzt vs.
+    /// ungekuerzt bei identischer Absence) steht in
+    /// `plain_pledge_and_account_target_differ_in_an_absence_week`.
+    #[tokio::test]
+    async fn volunteer_list_pledge_is_not_reduced_by_absence() {
+        let volunteer = Uuid::new_v4();
+        let person = make_person(volunteer, "Uta Urlaub", false, false);
+
+        let mut permission_service = MockPermissionService::new();
+        permission_service
+            .expect_check_permission()
+            .returning(|_, _| Ok(()));
+
+        let all: Arc<[SalesPerson]> = Arc::from(vec![person.clone()]);
+        let mut sales_person_service = MockSalesPersonService::new();
+        sales_person_service
+            .expect_get_all()
+            .returning(move |_, _| Ok(all.clone()));
+        // Eingetragen 0.0 — die Person war die ganze Woche abwesend.
+        let mut reporting_service = MockReportingService::new();
+        let sp_for_report = person.clone();
+        reporting_service
+            .expect_get_report_for_employee_range()
+            .returning(move |_, _, _, _, _, _| Ok(make_report(sp_for_report.clone(), 0.0)));
+
+        let wh: Arc<[EmployeeWorkDetails]> = Arc::from(vec![make_working_hours(
+            volunteer,
+            (2026, 1),
+            (2026, 52),
+            0.0,
+            7.0,
+        )]);
+        let mut employee_work_details_service = MockEmployeeWorkDetailsService::new();
+        employee_work_details_service
+            .expect_find_by_sales_person_id()
+            .returning(move |_, _, _| Ok(wh.clone()));
+
+        let mut transaction_dao = dao::MockTransactionDao::new();
+        transaction_dao
+            .expect_use_transaction()
+            .returning(|_| Ok(dao::MockTransaction));
+        transaction_dao.expect_commit().returning(|_| Ok(()));
+
+        let svc: VoluntaryStatsServiceImpl<TestDeps> = VoluntaryStatsServiceImpl {
+            reporting_service: Arc::new(reporting_service),
+            employee_work_details_service: Arc::new(employee_work_details_service),
+            sales_person_service: Arc::new(sales_person_service),
+            // KEINE Absence-Expectation: der Listen-Pfad darf Absences gar
+            // nicht laden. Wuerde er es tun, platzt der Mock — genau das ist
+            // hier die Zusicherung.
+            absence_service: Arc::new(MockAbsenceService::new()),
+            permission_service: Arc::new(permission_service),
+            transaction_dao: Arc::new(transaction_dao),
+        };
+
+        let from = ShiftyDate::from_ymd(2026, 11, 30).unwrap();
+        let to = ShiftyDate::from_ymd(2026, 12, 6).unwrap();
+        let result = svc
+            .get_volunteer_stats_for_all(from, to, Authentication::Context(()), None)
+            .await
+            .expect("shiftplanner must succeed");
+
+        assert_eq!(result.len(), 1);
+        let entry = &result[0];
+        assert!(
+            (entry.committed_hours - 7.0).abs() < 1e-3,
+            "pledge must stay 7.0 despite a full-week absence, got {}",
+            entry.committed_hours
+        );
+        assert!(
+            (entry.entered_hours - 0.0).abs() < 1e-3,
+            "entered hours must be 0.0, got {}",
+            entry.entered_hours
+        );
+        let pct = entry
+            .fulfillment_pct
+            .expect("pct must be set because the pledge is not zero");
+        assert!(pct.abs() < 1e-3, "fulfilment must be 0 %, got {pct}");
     }
 }

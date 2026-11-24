@@ -957,6 +957,16 @@ pub enum Key {
     /// Label fuer den Erfuellungsgrad in Prozent ("Freiwillig Erfuellungsgrad").
     VoluntaryHoursFulfillment,
 
+    // ─── VOL-LIST-01: Freiwilligen-Abschnitt in der Stundentabelle ──────────
+    // Die Freiwilligen stehen in DERSELBEN Tabelle wie die bezahlten
+    // Mitarbeitenden (User-Entscheid 2026-12-01), darunter. Sie brauchen
+    // deshalb KEINE eigenen Spaltenkoepfe — die Spalten der Stundentabelle
+    // (`WorkingHoursTable*`) gelten fuer beide Abschnitte. Es bleibt nur
+    // die Zwischenueberschrift — mehr Text will der Abschnitt nicht
+    // (User-Rueckmeldung 2026-12-01).
+    /// Zwischenueberschrift des Freiwilligen-Abschnitts in der Stundentabelle.
+    VolunteerOverviewTitle,
+
     // ─── Phase 55: Manuelle Umbuchung + HR-Alert (F3 + F5) ──────────────────
     // Copywriting-Contract siehe 55-UI-SPEC.md. Alle 27 Keys muessen in
     // de/en/cs vollstaendig sein (Test-Gate i18n_rebooking_keys_present_in_all_locales).

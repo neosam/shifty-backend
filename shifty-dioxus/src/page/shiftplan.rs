@@ -45,6 +45,8 @@ use crate::service::weekly_summary::WeeklySummaryAction;
 use crate::service::weekly_summary::WEEKLY_SUMMARY_STORE;
 use crate::service::working_hours_mini::WorkingHoursMiniAction;
 use crate::service::working_hours_mini::WORKING_HOURS_MINI;
+use crate::service::volunteer_overview::VolunteerOverviewAction;
+use crate::service::volunteer_overview::VOLUNTEER_OVERVIEW;
 use crate::state;
 use crate::service::absence_marker;
 use crate::state::absence_period::AbsencePeriod;
@@ -171,6 +173,7 @@ pub fn ShiftPlan(props: ShiftPlanProps) -> Element {
     let auth_info = AUTH.read().auth_info.clone();
     let booking_conflicts = BOOKING_CONFLICTS_STORE.read().clone();
     let working_hours_mini_service = use_coroutine_handle::<WorkingHoursMiniAction>();
+    let volunteer_overview_service = use_coroutine_handle::<VolunteerOverviewAction>();
     let booking_conflict_service = use_coroutine_handle::<BookingConflictAction>();
     let booking_log_service = use_coroutine_handle::<BookingLogAction>();
     let weekly_summary_service = use_coroutine_handle::<WeeklySummaryAction>();
@@ -413,6 +416,13 @@ pub fn ShiftPlan(props: ShiftPlanProps) -> Element {
                                 is_hr,
                             ),
                         );
+                        // VOL-LIST-01: Freiwilligen-Uebersicht. Wird fuer ALLE
+                        // dispatcht, nicht nur fuer Planner — das Backend
+                        // antwortet Nicht-Plannern mit 403 und der Loader
+                        // macht daraus eine leere Liste (Fat Backend, Thin
+                        // Client; kein Rollen-Check im Frontend).
+                        volunteer_overview_service
+                            .send(VolunteerOverviewAction::LoadWeek(*year.read(), *week.read()));
                         if is_shiftplanner {
                             booking_conflict_service
                                 .send(BookingConflictAction::LoadWeek(*year.read(), *week.read()));
@@ -535,6 +545,8 @@ pub fn ShiftPlan(props: ShiftPlanProps) -> Element {
                     *week.read(),
                     is_hr,
                 ));
+                volunteer_overview_service
+                    .send(VolunteerOverviewAction::LoadWeek(*year.read(), *week.read()));
                 if is_shiftplanner {
                     booking_conflict_service
                         .send(BookingConflictAction::LoadWeek(*year.read(), *week.read()));
@@ -1729,6 +1741,14 @@ pub fn ShiftPlan(props: ShiftPlanProps) -> Element {
                                     selected_sales_person_id: current_sales_person.read().as_ref().map(|sp| sp.id),
                                     show_balance: is_shiftplanner && is_hr,
                                     layout: working_hours_layout(),
+                                    // VOL-LIST-01 (User-Entscheid
+                                    // 2026-12-01): die Freiwilligen gehen in
+                                    // DIESELBE Tabelle, unter die bezahlten
+                                    // Mitarbeitenden — keine zweite Tabelle
+                                    // daneben. Leere Liste (Nicht-Planner oder
+                                    // keine aktiven Freiwilligen) laesst den
+                                    // Abschnitt komplett entfallen.
+                                    volunteer_rows: VOLUNTEER_OVERVIEW.read().clone(),
                                 }
                             }
 

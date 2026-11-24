@@ -1514,4 +1514,8 @@ pub fn add_i18n_en(i18n: &mut I18n<Key, Locale>) {
         Key::RebookingSuggestionEmpty,
         "No open suggestion.",
     );
+
+    // VOL-LIST-01: Freiwilligen-Uebersicht unter dem Schichtplan
+    i18n.add_text(Locale::En, Key::VolunteerOverviewTitle, "Volunteers");
+
 }

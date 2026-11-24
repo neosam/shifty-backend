@@ -9,7 +9,7 @@ use axum::{
 };
 use rest_types::{
     EmployeeAttendanceStatisticsTO, EmployeeReportTO, EmployeeWeeklyStatisticsTO,
-    ShortEmployeeReportTO, VoluntaryStatsTO, WeekdayAttendanceTO,
+    ShortEmployeeReportTO, VoluntaryStatsTO, VolunteerStatsEntryTO, WeekdayAttendanceTO,
 };
 use serde::Deserialize;
 use service::reporting::ReportingService;
@@ -35,6 +35,14 @@ pub fn generate_route<RestState: RestStateDef>() -> Router<RestState> {
         .route(
             "/{id}/voluntary-stats",
             get(get_voluntary_stats::<RestState>),
+        )
+        // VOL-LIST-01: Freiwilligen-Uebersicht einer ISO-Woche. Steht VOR
+        // `/{id}`, auch wenn axum hier nicht kollidieren wuerde (4 Segmente
+        // gegen 1) — die Reihenfolge haelt die Lesbarkeit der Tabelle
+        // konsistent mit `/week/{year}/{calendar_week}` darueber.
+        .route(
+            "/volunteers/week/{year}/{calendar_week}",
+            get(get_volunteer_week_report::<RestState>),
         )
         .route("/{id}", get(get_report::<RestState>))
 }
@@ -340,6 +348,62 @@ pub async fn get_voluntary_stats<RestState: RestStateDef>(
     )
 }
 
+/// VOL-LIST-01 — Freiwilligen-Uebersicht einer ISO-Woche.
+///
+/// Spiegelbild zu `GET /report/week/{year}/{calendar_week}`, das per
+/// `is_paid`-Filter ausschliesslich bezahlte Mitarbeitende liefert. Diese
+/// Route liefert die Gegenmenge: aktive, unbezahlte Personen mit ihrem
+/// Freiwilligen-Stundenkonto.
+///
+/// Der Zeitraum ist Montag..Sonntag der angefragten ISO-Woche — das
+/// Service-Aggregat arbeitet tages-basiert pro-rata, die Woche wird hier
+/// also in eine echte Date-Range uebersetzt statt eine zweite
+/// Wochen-Semantik im Service einzufuehren.
+///
+/// Permission: `shiftplanner` (403 statt Feld-Redaktion, siehe Trait-Doc von
+/// `get_volunteer_stats_for_all`).
+#[instrument(skip(rest_state))]
+#[utoipa::path(
+    get,
+    path = "/volunteers/week/{year}/{calendar_week}",
+    tags = ["Report"],
+    params(
+        ("year" = u32, Path, description = "The ISO year of the week"),
+        ("calendar_week" = u8, Path, description = "The ISO calendar week")
+    ),
+    responses(
+        (status = 200, description = "Volunteer overview for the week", body = [VolunteerStatsEntryTO], content_type = "application/json"),
+        (status = 403, description = "Caller lacks the shiftplanner privilege"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+pub async fn get_volunteer_week_report<RestState: RestStateDef>(
+    rest_state: State<RestState>,
+    Path((year, calendar_week)): Path<(u32, u8)>,
+    Extension(context): Extension<Context>,
+) -> Response {
+    let week = shifty_utils::ShiftyWeek::new(year, calendar_week);
+    let from_date = week.as_date(shifty_utils::DayOfWeek::Monday);
+    let to_date = week.as_date(shifty_utils::DayOfWeek::Sunday);
+    error_handler(
+        (async {
+            let entries: Arc<[VolunteerStatsEntryTO]> = rest_state
+                .voluntary_stats_service()
+                .get_volunteer_stats_for_all(from_date, to_date, context.into(), None)
+                .await?
+                .iter()
+                .map(VolunteerStatsEntryTO::from)
+                .collect();
+            Ok(Response::builder()
+                .status(200)
+                .header("Content-Type", "application/json")
+                .body(Body::new(serde_json::to_string(&entries).unwrap()))
+                .unwrap())
+        })
+        .await,
+    )
+}
+
 #[derive(OpenApi)]
 #[openapi(
     tags(
@@ -351,7 +415,8 @@ pub async fn get_voluntary_stats<RestState: RestStateDef>(
         get_short_week_report,
         get_weekly_statistics,
         get_attendance_statistics,
-        get_voluntary_stats
+        get_voluntary_stats,
+        get_volunteer_week_report
     ),
     components(schemas(
         ShortEmployeeReportTO,
@@ -361,7 +426,8 @@ pub async fn get_voluntary_stats<RestState: RestStateDef>(
         EmployeeAttendanceStatisticsTO,
         WeekdayAttendanceTO,
         VoluntaryStatsTO,
-        VoluntaryStatsRequest
+        VoluntaryStatsRequest,
+        VolunteerStatsEntryTO
     ))
 )]
 pub struct ReportApiDoc;

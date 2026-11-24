@@ -15,6 +15,7 @@ pub mod text_template;
 pub mod tooltip;
 pub mod user_management;
 pub mod vacation_balance;
+pub mod volunteer_overview;
 pub mod week;
 pub mod week_status;
 pub mod weekly_overview;

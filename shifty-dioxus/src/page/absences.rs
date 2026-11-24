@@ -427,18 +427,19 @@ pub fn VacationEntitlementCard(props: VacationEntitlementCardProps) -> Element {
     // show_self is true when: (a) this is not an HR user, OR (b) HR has selected a person.
     let show_self = !props.is_hr || forced_self.is_some();
 
-    let title_template;
-    let subtitle_template;
-    if show_self {
-        title_template = i18n.t(Key::VacationCardSelfTitle).as_ref().to_string();
-        subtitle_template = i18n.t(Key::VacationCardSelfSubtitle).as_ref().to_string();
+    let (title_template, subtitle_template) = if show_self {
+        (
+            i18n.t(Key::VacationCardSelfTitle).as_ref().to_string(),
+            i18n.t(Key::VacationCardSelfSubtitle).as_ref().to_string(),
+        )
     } else {
-        title_template = i18n
-            .t(Key::VacationCardTeamTitle)
-            .as_ref()
-            .replace("{count}", &props.vacation_team.len().to_string());
-        subtitle_template = i18n.t(Key::VacationCardTeamSubtitle).as_ref().to_string();
-    }
+        (
+            i18n.t(Key::VacationCardTeamTitle)
+                .as_ref()
+                .replace("{count}", &props.vacation_team.len().to_string()),
+            i18n.t(Key::VacationCardTeamSubtitle).as_ref().to_string(),
+        )
+    };
 
     rsx! {
         section { class: "bg-surface border border-border rounded-lg overflow-hidden",

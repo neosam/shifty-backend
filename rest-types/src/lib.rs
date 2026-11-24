@@ -754,6 +754,41 @@ impl From<&service::voluntary_stats::VoluntaryStats> for VoluntaryStatsTO {
     }
 }
 
+/// Eine Zeile der Freiwilligen-Uebersicht (VOL-LIST-01) — Transport fuer
+/// `GET /report/volunteers/week/{year}/{calendar_week}`.
+///
+/// Traegt bewusst **keine** bezahlten Bilanzgroessen (`balance_hours`,
+/// `expected_hours`): fuer eine Person mit `expected_hours == 0` sind die
+/// strukturell 0 und in der Tabelle nur irrefuehrend.
+///
+/// Die `stats`-Felder sind alle `Option`, weil `VoluntaryStatsTO` von der
+/// per-Person-Route geteilt wird, wo Non-HR redigiert wird. Auf DIESER Route
+/// sind sie immer gesetzt — wer nicht darf, bekommt 403 statt einer Liste
+/// aus `None`-Zeilen (sonst wuerden die Namen der Freiwilligen weiterhin
+/// durchsickern).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VolunteerStatsEntryTO {
+    pub sales_person: SalesPersonTO,
+    /// Zugesagte freiwillige Stunden im Zeitraum, ungekuerzt.
+    pub committed_hours: f32,
+    /// Eingetragene (automatisch berechnete) freiwillige Stunden im Zeitraum.
+    pub entered_hours: f32,
+    /// `entered_hours / committed_hours * 100`; `None` ohne Zusage.
+    pub fulfillment_pct: Option<f32>,
+}
+
+#[cfg(feature = "service-impl")]
+impl From<&service::voluntary_stats::VolunteerStatsEntry> for VolunteerStatsEntryTO {
+    fn from(entry: &service::voluntary_stats::VolunteerStatsEntry) -> Self {
+        Self {
+            sales_person: SalesPersonTO::from(entry.sales_person.as_ref()),
+            committed_hours: entry.committed_hours,
+            entered_hours: entry.entered_hours,
+            fulfillment_pct: entry.fulfillment_pct,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EmployeeWorkDetailsTO {
     #[serde(default)]

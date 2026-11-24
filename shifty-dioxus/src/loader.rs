@@ -17,6 +17,7 @@ use crate::{
         booking_log::BookingLog,
         employee::{Employee, ExtraHours, VoluntaryStats},
         employee_work_details::{EmployeeWorkDetails, WorkingHoursMini},
+        volunteer_overview::VolunteerRow,
         feature_flag::FeatureFlag,
         sales_person_available::SalesPersonUnavailable,
         shiftplan::{Booking, BookingConflict, SalesPerson},
@@ -429,6 +430,49 @@ pub async fn load_working_hours_minified_for_week(
         .iter()
         .map(|report| build_working_hours_mini(report, &balance_map))
         .collect())
+}
+
+/// VOL-LIST-01: Freiwilligen-Uebersicht einer Woche.
+///
+/// Reicht die Backend-Zahlen unveraendert durch — keine Sortierung, keine
+/// Umformung, keine Ableitung (Fat Backend, Thin Client). Die Sortierung
+/// macht die Komponente, weil sie eine Anzeige-Entscheidung ist.
+///
+/// 403 (Nicht-Planner) ist hier KEIN Fehler, sondern der erwartete Fall fuer
+/// alle ohne Planner-Rolle: die Funktion liefert dann eine leere Liste, damit
+/// die Seite fuer normale Nutzer nicht in den Fehler-Store laeuft. Jeder
+/// andere Fehler wird durchgereicht.
+pub async fn load_volunteer_overview_for_week(
+    config: Config,
+    year: u32,
+    week: u8,
+) -> Result<Rc<[VolunteerRow]>, ShiftyError> {
+    let entries = match api::get_volunteer_week_report(config, year, week).await {
+        Ok(entries) => entries,
+        Err(err) if err.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
+            return Ok([].into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    Ok(entries.iter().map(build_volunteer_row).collect())
+}
+
+/// Mappt eine Backend-Zeile auf die UI-Zeile. Reiner Durchgriff: beide Zahlen
+/// und der Prozentwert kommen fertig gerechnet aus dem Backend.
+pub(crate) fn build_volunteer_row(entry: &rest_types::VolunteerStatsEntryTO) -> VolunteerRow {
+    let color: ImStr = if entry.sales_person.background_color.as_ref().is_empty() {
+        "#cccccc".into()
+    } else {
+        entry.sales_person.background_color.as_ref().into()
+    };
+    VolunteerRow {
+        sales_person_id: entry.sales_person.id,
+        sales_person_name: entry.sales_person.name.as_ref().into(),
+        background_color: color,
+        committed_hours: entry.committed_hours,
+        entered_hours: entry.entered_hours,
+        fulfillment_pct: entry.fulfillment_pct,
+    }
 }
 
 pub(crate) fn build_working_hours_mini(

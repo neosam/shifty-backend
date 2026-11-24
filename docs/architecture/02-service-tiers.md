@@ -63,9 +63,25 @@ cross-entity invariants:
 - `BillingPeriodReportService` — snapshot creation.
 - `VoluntaryStatsService` — read-only F1/F2 aggregate on top of
   `ExtraHoursService` + `EmployeeWorkDetailsService` +
-  `SalesPersonService` (v2.6 Phase 54). HR-only via API-level
-  None-redaction (Non-HR receives all-`None` fields, not 403).
-  See feature [F14](../features/F14-rebooking.md).
+  `SalesPersonService` (v2.6 Phase 54). **Two methods with different
+  gates:**
+  - `get_voluntary_stats` (single person) — HR-only via API-level
+    None-redaction (Non-HR receives all-`None` fields, not 403).
+  - `get_volunteer_stats_for_all` (list, VOL-LIST-01) — `shiftplanner`
+    as a real **403**. The list itself is the protected object; a list of
+    `None` rows would still leak the volunteers' names. `hr` and
+    `shiftplanner` are separate — an HR user without the planner role
+    does not see the list.
+
+  The two methods compute **deliberately separately**:
+  `get_voluntary_stats` returns the volunteer **hours account** through the
+  private building block `compute_stats`, whose target is reduced to 0 in
+  absence weeks (D-54.5-01). `get_volunteer_stats_for_all` instead simply
+  shows the **unreduced pledge** next to the entered hours
+  (`committed_voluntary_plain_in_range`, user correction 2026-12-01) — for a
+  pledge display, a reduced target would be the wrong quantity.
+  See feature [F14](../features/F14-rebooking.md) and
+  [F07 §5.1](../features/F07-reporting-balance.md).
 - `RebookingReconciliationService` — F3/F5 rebooking write orchestrator
   (v2.6 Phase 55). Owns the single internal pair-write-path shared by
   the F3 manual one-shot and the F5-approve lifecycle. Consumes

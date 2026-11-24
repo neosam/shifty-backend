@@ -17,6 +17,7 @@ pub fn App() -> Element {
     use_coroutine(service::tooltip::tooltip_service);
     use_coroutine(service::i18n::i18n_service);
     use_coroutine(service::working_hours_mini::working_hours_mini_service);
+    use_coroutine(service::volunteer_overview::volunteer_overview_service);
     use_coroutine(service::user_management::user_management_service);
     use_coroutine(service::booking_conflict::booking_conflicts_service);
     use_coroutine(service::booking_log::booking_log_service);

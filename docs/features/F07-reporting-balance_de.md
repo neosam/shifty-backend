@@ -863,11 +863,103 @@ Alle Reporting-Endpoints sind unter `/report/` gemountet
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/report/?year=…&until_week=…` | Kurz-Report aller bezahlten Mitarbeiter im Jahr bis KW N | Query: `ReportRequest { year, until_week }` | `Vec<ShortEmployeeReportTO>` | 401, 403, 500 |
 | `GET` | `/report/{id}?year=…&until_week=…` | Voller Employee-Report inkl. `by_week` | Path: `Uuid`, Query s.o. | `EmployeeReportTO` | 401, 403 (weder HR noch eigen), 500 |
-| `GET` | `/report/week/{year}/{calendar_week}` | Kurz-Report aller Personen in EINER KW | Path: `(year, week)` | `Vec<ShortEmployeeReportTO>` | 500 |
+| `GET` | `/report/week/{year}/{calendar_week}` | Kurz-Report aller **bezahlten** Personen in EINER KW (`is_paid`-Filter, Phase 17 / D-06) | Path: `(year, week)` | `Vec<ShortEmployeeReportTO>` | 500 |
+| `GET` | `/report/volunteers/week/{year}/{calendar_week}` | Freiwilligen-Übersicht EINER KW — die Gegenmenge zur Zeile darüber (VOL-LIST-01) | Path: `(year, week)` | `Vec<VolunteerStatsEntryTO>` | 403 Planner-only, 500 |
 | `GET` | `/report/{id}/weekly-statistics` | Ø gearbeitete Std./Woche (aktuelles Jahr bis heutige KW) | Path: `Uuid` | `EmployeeWeeklyStatisticsTO` | 403 HR-only, 500 |
 | `GET` | `/report/{id}/attendance-statistics?year=…&until_week=…` | Per-Wochentag-Anwesenheits-Verteilung (7 Einträge Mo..So) | Path + Query | `Option<EmployeeAttendanceStatisticsTO>` (heute immer `Some`) | 403 HR-only, 500 |
 | `GET` | `/blocks/{from_year}/{from_week}/{until_year}/{until_week}` | Blöcke des aktuellen Users im Range | Path 4× | `Vec<BlockTO>` | 401, 403, 500 |
 | `GET` | `/block-report/{template_id}` | Rendert Template mit den 3-Wochen-Blöcken | Path: `Uuid` | `text/plain` (String) | 401, 403 HR-only, 404, 500 |
+
+### 5.1 Freiwilligen-Übersicht (VOL-LIST-01)
+
+`GET /report/volunteers/week/{year}/{calendar_week}` ist das **Spiegelbild**
+von `GET /report/week/{year}/{calendar_week}`: Letzteres filtert über
+`is_paid` auf bezahlte Mitarbeitende (Phase 17 / D-06, `reporting.rs:1231`),
+diese Route liefert genau die Gegenmenge — aktive, unbezahlte Personen
+(`!is_paid && !inactive`).
+
+**Zeitraum:** Der Handler übersetzt die ISO-Woche in die echte Date-Range
+Montag..Sonntag, weil die Aggregation tages-basiert pro-rata rechnet. Bewusst
+**keine** zweite Wochen-Semantik im Service.
+
+**Inhalt: genau zwei Zahlen.** `VolunteerStatsEntry` trägt pro Person
+`committed_hours` (zugesagt) und `entered_hours` (eingetragen), plus
+`fulfillment_pct` als Verhältnis der beiden. Das ist absichtlich **nicht**
+`VoluntaryStats`:
+
+| | Freiwilligen-Übersicht (VOL-LIST-01) | Stundenkonto (`get_voluntary_stats`) |
+| --- | --- | --- |
+| Zusage | `committed_voluntary_plain_in_range` — **ungekürzt** | `committed_voluntary_target_in_range` — in Urlaubswochen **0** (D-54.5-01) |
+| Frage | „Wie viel hat die Person zugesagt, wie viel ist eingetragen?" | „Trägt das Freiwilligen-Konto über den Zeitraum auf?" |
+| Gate | `shiftplanner`, 403 | `hr`, `None`-Redaktion |
+
+Die beiden Größen sind **User-Entscheid 2026-12-01 (Korrektur)**: die
+Übersicht zeigt die Zusage so, wie sie hinterlegt ist. Eine um Urlaub
+gekürzte Zusage beantwortet die erste Frage nicht — eine Person mit
+eingetragenem Urlaub erscheint deshalb mit ihrer vollen Zusage und 0
+eingetragenen Stunden. Zusammenführen der beiden Pfade würde eine der beiden
+Sichten falsch machen; `compute_stats` bleibt daher allein dem Stundenkonto
+vorbehalten.
+
+Das Eingetragene (`entered_hours`) ist der automatisch berechnete
+`volunteer_hours`-Wert des Range-Reports: Shiftplan-Cap-Überlauf PLUS
+manuelle `VolunteerWork`-ExtraHours PLUS Stunden ohne Vertragszeile —
+derselbe Wert wie das OVERALL-„Ehrenamt" der Employee-Detail-Seite.
+
+> **Konfigurations-Falle:** Damit gebuchte Schichtstunden einer Freiwilligen
+> überhaupt im Eingetragenen landen, muss ihre `employee_work_details`-Zeile
+> `cap_planned_hours_to_expected = true` bei `expected_hours = 0` tragen —
+> dann macht `apply_weekly_cap` (`reporting.rs:417`) jede gebuchte Stunde zum
+> `auto_volunteer_hours`. Ohne den Deckel greift die Dynamik-Vertragsregel
+> (Soll = Ist) und die Stunden landen im **bezahlten** Konto, das Eingetragene
+> bleibt 0 — obwohl die Person gearbeitet hat.
+
+**Permission:** `SHIFTPLANNER_PRIVILEGE`, und zwar als **403**, nicht als
+Feld-Redaktion. Das weicht absichtlich von `get_voluntary_stats` ab, das
+Non-HR auf lauter `None` redigiert: dort steckt eine einzelne Zeile in einer
+ansonsten erlaubten Detailseite, hier ist die **Liste selbst** der
+geschützte Gegenstand — eine Liste aus `None`-Zeilen würde die Namen der
+Freiwilligen weiterhin preisgeben.
+
+**Abgrenzung `hr` vs. `shiftplanner`:** Das sind getrennte Privilegien. Eine
+HR-Person ohne Planner-Rolle sieht diese Liste **nicht**, obwohl sie
+dieselben Zahlen pro Person über `/report/{id}/voluntary-stats` sehen darf
+(User-Entscheid 2026-12-01).
+
+**Frontend:** Die Freiwilligen stehen in **derselben** Tabelle wie die
+bezahlten Mitarbeitenden — `WorkingHoursMiniOverview`, Prop
+`volunteer_rows` —, als eigener Abschnitt unterhalb der bezahlten Zeilen und
+ihrer Summenzeile, mit Zwischenüberschrift und eigener Summenzeile
+(User-Entscheid 2026-12-01: eine Tabelle, keine zweite daneben). Das gilt in
+**beiden** Layouts des Umschalters: in der Tabellenansicht als Abschnitt im
+selben `tbody`, im Karten-Layout als zweite Kartengruppe darunter — die
+Umschaltung darf nicht entscheiden, _ob_ die Freiwilligen zu sehen sind.
+
+Spalten-Semantik: Die Freiwilligen-Zeilen nutzen die Spaltenköpfe der
+Stundentabelle. **Ist** = `entered_hours`, **Soll** = `committed_hours`, also
+die ungekürzte Zusage — verträglich mit dem Planungs-Soll der bezahlten
+Zeilen, das die ehrenamtliche Zusage ebenfalls enthält [D-64-05]. Die
+**Auslastung** zeigt `fulfillment_pct` aus dem Backend (bei fehlender Zusage
+einen Strich statt „0 %"); der Balken daneben ist nur Geometrie und auf 100
+gedeckelt. Die letzte Spalte **Stundenkonto** (`balance_hours`) bleibt bei
+Freiwilligen ein Strich: Freiwilligen-Stunden laufen nicht in die Bilanz, und
+eine Wochendifferenz unter dieser Überschrift wäre eine andere Größe als in
+den Zeilen darüber.
+
+Unter dem Abschnitt steht **kein** Erklärtext: die Zwischenüberschrift
+„Freiwillige" genügt, der Rest ist Rauschen unter dem Schichtplan
+(User-Rückmeldung 2026-12-01).
+
+Kein Rollen-Check im Client (Fat Backend, Thin Client) — der Loader wandelt
+403 in eine leere Liste, und bei leerer Liste entfällt der ganze Abschnitt
+inklusive Zwischenüberschrift: für Nicht-Planner darf nicht einmal
+erkennbar sein, dass es ihn gibt. Sortierung innerhalb des Abschnitts nach
+Erfüllungsgrad **aufsteigend** (die bezahlten Zeilen bleiben nach Namen
+sortiert); Zeilen ohne Zusage zuletzt, weil sie ihre Zusage nicht verfehlen
+können.
+
+Kein neuer `Dioxus.toml`-Proxy-Eintrag nötig: `/report` ist dort als Prefix
+eingetragen und deckt den Unterpfad mit ab.
 
 DTOs (Wire-Format):
 

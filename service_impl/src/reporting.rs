@@ -386,21 +386,69 @@ pub fn committed_voluntary_target_in_range(
             day += time::Duration::days(1);
             continue;
         }
-        let active = working_hours.iter().find(|wh| {
-            if wh.deleted.is_some() {
-                return false;
-            }
-            let from_d = match wh.from_date() {
-                Ok(x) => x.to_date(),
-                Err(_) => return false,
-            };
-            let to_d = match wh.to_date() {
-                Ok(x) => x.to_date(),
-                Err(_) => return false,
-            };
-            from_d <= day && day <= to_d
-        });
-        if let Some(wh) = active {
+        if let Some(wh) = active_work_details_for_day(working_hours, day) {
+            total += wh.committed_voluntary / 7.0;
+        }
+        day += time::Duration::days(1);
+    }
+    total
+}
+
+/// Die an einem Kalendertag gueltige, nicht geloeschte
+/// `EmployeeWorkDetails`-Zeile. Gemeinsames Tages-Praedikat von
+/// [`committed_voluntary_target_in_range`] (Stundenkonto-Soll) und
+/// [`committed_voluntary_plain_in_range`] (angezeigte Zusage) — beide muessen
+/// denselben Vertrag sehen, sonst unterscheiden sich die Zahlen aus einem
+/// anderen Grund als ihrer Absicht.
+fn active_work_details_for_day(
+    working_hours: &[EmployeeWorkDetails],
+    day: time::Date,
+) -> Option<&EmployeeWorkDetails> {
+    working_hours.iter().find(|wh| {
+        if wh.deleted.is_some() {
+            return false;
+        }
+        let from_d = match wh.from_date() {
+            Ok(x) => x.to_date(),
+            Err(_) => return false,
+        };
+        let to_d = match wh.to_date() {
+            Ok(x) => x.to_date(),
+            Err(_) => return false,
+        };
+        from_d <= day && day <= to_d
+    })
+}
+
+/// VOL-LIST-01 (User-Entscheid 2026-12-01): die **zugesagten** freiwilligen
+/// Stunden im Range `[from_date ..= to_date]` — ohne jede Reduktion.
+///
+/// Unterschied zu [`committed_voluntary_target_in_range`]: dort wird das Soll
+/// um Absence-Wochen gekuerzt (D-54.5-01, whole-week-out), damit Soll und Ist
+/// in Urlaubswochen symmetrisch bei 0 liegen — das ist die richtige Groesse
+/// fuer ein **Stundenkonto**. Die Freiwilligen-Uebersicht stellt dagegen
+/// schlicht zwei Zahlen nebeneinander: was die Person zugesagt hat und was
+/// eingetragen ist. Eine gekuerzte Zusage waere dort keine Antwort auf die
+/// erste Frage. Die beiden Groessen existieren deshalb absichtlich parallel
+/// und duerfen nicht zusammengefuehrt werden.
+///
+/// Tages-basiert pro-rata: je Range-Tag mit aktivem Vertrag
+/// `committed_voluntary / 7.0`. Fuer eine ganze ISO-Woche (Mo..So) mit
+/// durchgehend aktivem Vertrag ergibt das genau `committed_voluntary`;
+/// Edge-Weeks tragen tages-genau bei.
+pub fn committed_voluntary_plain_in_range(
+    working_hours: &[EmployeeWorkDetails],
+    from_date: ShiftyDate,
+    to_date: ShiftyDate,
+) -> f32 {
+    if from_date > to_date {
+        return 0.0;
+    }
+    let to = to_date.to_date();
+    let mut total: f32 = 0.0;
+    let mut day = from_date.to_date();
+    while day <= to {
+        if let Some(wh) = active_work_details_for_day(working_hours, day) {
             total += wh.committed_voluntary / 7.0;
         }
         day += time::Duration::days(1);
