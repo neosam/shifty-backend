@@ -10,7 +10,7 @@ let
 in
   rustPlatform.buildRustPackage {
     pname = "shifty-service";
-    version = "2.7.1-dev";
+    version = "2.7.1";
     src = src;
     nativeBuildInputs = with specificPkgs; [curl pkg-config openssl clippy];
     # `aws-lc` ab Dependency-Update 2026-11-20: reqwest 0.13 benutzt Rustls mit
