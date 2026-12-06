@@ -29,8 +29,11 @@ use service::employee_work_details::{EmployeeWorkDetails, EmployeeWorkDetailsSer
 use service::extra_hours::{
     ExtraHours, ExtraHoursCategory, ExtraHoursService, ExtraHoursSource,
 };
+use service::booking::BookingService;
 use service::permission::Authentication;
+use service::reporting::ReportingService;
 use service::sales_person::{SalesPerson, SalesPersonService};
+use service::slot::SlotService;
 use shifty_utils::DayOfWeek;
 use time::macros::date;
 use time::PrimitiveDateTime;
@@ -273,5 +276,218 @@ async fn rest_voluntary_stats_non_hr_returns_all_null() {
             && body_str.contains("\"contract_weeks\":null")
             && body_str.contains("\"ist_per_soll_pct\":null"),
         "Non-HR response body must serialize null-fields explicitly; got: {body_str}"
+    );
+}
+
+// ── Reproduktion: Freiwilligen-Uebersicht, "Eingetragen" bleibt 0 ──────────
+//
+// Die Tests oben decken den Pfad `ExtraHours(VolunteerWork)` ab, also manuell
+// eingetragene Stunden. Der Produktionsfall ist aber ein anderer: Freiwillige
+// tragen sich in den SCHICHTPLAN ein. Dieser Test geht genau diesen Weg.
+
+/// Seed: eine unbezahlte, aktive Person mit Freiwilligen-Vertrag
+/// (`expected_hours = 0`, `committed_voluntary = 5.0`,
+/// `cap_planned_hours_to_expected = false`) und EINER Schichtplan-Buchung in
+/// KW 10/2026. Kein `ExtraHours`-Eintrag — die Stunden kommen ausschliesslich
+/// aus dem Schichtplan.
+///
+/// Gibt `(sales_person_id, gebuchte_stunden)` zurueck.
+async fn seed_contracted_volunteer_with_booking(test_setup: &TestSetup) -> (Uuid, f32) {
+    let sales_person = test_setup
+        .rest_state
+        .sales_person_service()
+        .create(
+            &SalesPerson {
+                id: Uuid::nil(),
+                version: Uuid::nil(),
+                name: "VOL-SHIFTPLAN".into(),
+                background_color: "#445566".into(),
+                inactive: false,
+                is_paid: Some(false),
+                deleted: None,
+            },
+            Authentication::Full,
+            None,
+        )
+        .await
+        .expect("create sales_person failed");
+
+    test_setup
+        .rest_state
+        .working_hours_service()
+        .create(
+            &EmployeeWorkDetails {
+                id: Uuid::nil(),
+                sales_person_id: sales_person.id,
+                // Rein freiwillig: kein bezahltes Soll, aber eine Zusage.
+                expected_hours: 0.0,
+                from_year: 2026,
+                from_calendar_week: 10,
+                from_day_of_week: DayOfWeek::Monday,
+                to_year: 2026,
+                to_calendar_week: 13,
+                to_day_of_week: DayOfWeek::Sunday,
+                workdays_per_week: 5,
+                monday: true,
+                tuesday: true,
+                wednesday: true,
+                thursday: true,
+                friday: true,
+                saturday: false,
+                sunday: false,
+                is_dynamic: false,
+                // Entscheidend: der Cap ist NICHT gesetzt. Das Contract-Modal
+                // zeigt `committed_voluntary` bereits bei `expected_hours == 0`
+                // an (D-01), ohne den Cap zu verlangen — diese Kombination ist
+                // also per UI erreichbar.
+                cap_planned_hours_to_expected: false,
+                committed_voluntary: 5.0,
+                vacation_days: 0,
+                created: None,
+                deleted: None,
+                version: Uuid::nil(),
+            },
+            Authentication::Full,
+            None,
+        )
+        .await
+        .expect("create working_hours failed");
+
+    let slot = test_setup
+        .rest_state
+        .slot_service()
+        .get_slots(Authentication::Full, None)
+        .await
+        .expect("get_slots failed")
+        .iter()
+        .find(|s| s.day_of_week == DayOfWeek::Monday)
+        .cloned()
+        .expect("Montags-Slot gehoert zu den Default-Slots");
+    let booked_hours = (slot.to - slot.from).as_seconds_f32() / 3600.0;
+
+    test_setup
+        .rest_state
+        .booking_service()
+        .create(
+            &service::booking::Booking {
+                id: Uuid::nil(),
+                sales_person_id: sales_person.id,
+                slot_id: slot.id,
+                calendar_week: 10,
+                year: 2026,
+                created: None,
+                deleted: None,
+                created_by: None,
+                deleted_by: None,
+                version: Uuid::nil(),
+            },
+            Authentication::Full,
+            None,
+        )
+        .await
+        .expect("create booking failed");
+
+    (sales_person.id, booked_hours)
+}
+
+/// Schichtplan-Stunden einer Freiwilligen MUESSEN in der Uebersicht als
+/// "Eingetragen" erscheinen.
+///
+/// Hintergrund: `reporting.rs` zaehlt Schichtplan-Stunden nur dann als
+/// `volunteer_hours`, wenn die Person GAR KEINEN Vertrag hat
+/// (`no_contract_volunteer`) oder wenn `cap_planned_hours_to_expected` sie
+/// ueber `auto_volunteer_hours` umleitet. Eine Freiwillige MIT Vertrag und
+/// ohne Cap fiel durch beide Raster: ihre Stunden landeten in `shiftplan_paid`.
+#[tokio::test]
+async fn rest_volunteer_overview_counts_shiftplan_hours() {
+    let test_setup = TestSetup::new().await;
+    let (sales_person_id, booked_hours) =
+        seed_contracted_volunteer_with_booking(&test_setup).await;
+    assert!(
+        booked_hours > 0.0,
+        "Fixture-Vorbedingung: der Slot muss eine Dauer > 0 haben"
+    );
+
+    let router = axum::Router::new()
+        .nest("/report", generate_route::<crate::RestStateImpl>())
+        .with_state(test_setup.rest_state.clone())
+        .layer(Extension(Some(Arc::<str>::from("DEVUSER")) as RestContext));
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/report/volunteers/week/2026/10")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "shiftplanner must receive 200");
+
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let entries: Vec<rest_types::VolunteerStatsEntryTO> =
+        serde_json::from_slice(&body_bytes).expect("parse response DTO");
+
+    let entry = entries
+        .iter()
+        .find(|e| e.sales_person.id == sales_person_id)
+        .expect("die Freiwillige muss in der Uebersicht stehen");
+
+    // Zusage: ganze ISO-Woche Mo..So mit aktivem Vertrag => genau 5.0.
+    assert!(
+        (entry.committed_hours - 5.0).abs() < 1e-3,
+        "Zugesagt muss 5.0 sein; got {}",
+        entry.committed_hours
+    );
+    assert!(
+        (entry.entered_hours - booked_hours).abs() < 1e-3,
+        "Eingetragen muss die gebuchten {booked_hours}h sein; got {}",
+        entry.entered_hours
+    );
+}
+
+/// Gegenprobe zum Fix: das SOLL der Freiwilligen muss 0 bleiben.
+///
+/// `hours_per_week` berechnet `expected_hours` am selben Praedikat wie
+/// `shiftplan_paid`. Liefe das Soll weiter in den Soll=Ist-Zweig (Vertragszeile
+/// vorhanden, `expected_hours == 0`), stuende einem Soll von `shiftplan_hours`
+/// ein `overall` von 0 gegenueber und die Balance waere faelschlich negativ.
+/// Dieser Test pinnt, dass Ehrenamt gezaehlt wird, ohne eine Bilanz zu erzeugen.
+#[tokio::test]
+async fn volunteer_shiftplan_hours_do_not_create_a_balance() {
+    let test_setup = TestSetup::new().await;
+    let (sales_person_id, booked_hours) =
+        seed_contracted_volunteer_with_booking(&test_setup).await;
+
+    let report = test_setup
+        .rest_state
+        .reporting_service()
+        .get_report_for_employee_range(
+            &sales_person_id,
+            shifty_utils::ShiftyDate::from_ymd(2026, 3, 2).unwrap(),
+            shifty_utils::ShiftyDate::from_ymd(2026, 3, 8).unwrap(),
+            false,
+            Authentication::Full,
+            None,
+        )
+        .await
+        .expect("range report failed");
+
+    assert!(
+        (report.volunteer_hours - booked_hours).abs() < 1e-3,
+        "Ehrenamt muss die gebuchten {booked_hours}h tragen; got {}",
+        report.volunteer_hours
+    );
+    assert!(
+        report.expected_hours.abs() < 1e-3,
+        "Eine unbezahlte Freiwillige hat kein bezahltes Soll; got {}",
+        report.expected_hours
+    );
+    assert!(
+        report.balance_hours.abs() < 1e-3,
+        "Ehrenamt darf keine Balance erzeugen; got {}",
+        report.balance_hours
+    );
+    assert!(
+        report.shiftplan_hours.abs() < 1e-3,
+        "Schichtplan-Stunden einer Unbezahlten sind nicht bezahlt; got {}",
+        report.shiftplan_hours
     );
 }

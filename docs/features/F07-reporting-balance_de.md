@@ -238,8 +238,27 @@ aufblasen (`reporting.rs:1097-1098, 1406-1414`, „Dynamic-week guard").
   Siehe die Drei-Fälle-Unterscheidung in `hours_per_week`
   (`reporting.rs:1444-1454`) und die parallele Logik in `get_reports_for_all_employees`
   (`reporting.rs:388-500`) sowie `get_week` (`reporting.rs:1006-1156`).
+- **Unbezahlte Freiwillige mit Vertragszeile** (VOL-LIST-02): `is_paid ==
+  false` plus eine `EmployeeWorkDetails`-Zeile (typisch `expected_hours = 0`,
+  `committed_voluntary > 0`) ist **kein** Soll=Ist-Fall. Schichtplan-Stunden
+  solcher Personen sind Ehrenamt, ihr bezahltes Soll ist 0. Das Prädikat
+  dafür ist `paid_contract_week = has_contract_row && is_paid`; es steuert
+  `shiftplan_paid`, den Ehrenamt-Anteil **und** `expected_hours` gemeinsam.
+  Würde nur die Klassifikation umgestellt und das Soll weiter in den
+  Soll=Ist-Zweig laufen, stünde einem Soll von `shiftplan_hours` ein
+  `overall` von 0 gegenüber — die Balance der Freiwilligen wäre fälschlich
+  negativ. Für `is_paid == true` ist das Prädikat identisch zu
+  `has_contract_row`, bezahlte Mitarbeitende sind also unberührt.
+  **Nur `hours_per_week` braucht die Regel:** `assemble_weeks`
+  (`reporting.rs:1279`) und `get_reports_for_all_employees`
+  (`reporting.rs:1346`) filtern unbezahlte Personen vorher heraus, sehen den
+  Fall also nie. Vor dem Fix war die Folge in der Freiwilligen-Übersicht
+  sichtbar: „Eingetragen" blieb 0, obwohl die Person im Schichtplan stand —
+  der Cap war der einzige Pfad, der die Stunden noch ins Ehrenamt umgeleitet
+  hätte, und das Contract-Modal verlangt ihn bei `expected_hours == 0` nicht
+  (D-01).
 - **Volunteer-Merge**: `volunteer_hours` einer Woche ist
-  `manual_volunteer + auto_volunteer (cap) + no_contract_volunteer`
+  `manual_volunteer + auto_volunteer (cap) + volunteer_from_shiftplan`
   (`reporting.rs:1539-1545`). **Seit Phase 57 (WR-01) gilt das in allen
   drei Read-Pfaden.** Der no-contract- und der dynamische Zweig von
   `get_reports_for_all_employees` bauten den Wert bis dahin aus reinen
@@ -906,13 +925,27 @@ Das Eingetragene (`entered_hours`) ist der automatisch berechnete
 manuelle `VolunteerWork`-ExtraHours PLUS Stunden ohne Vertragszeile —
 derselbe Wert wie das OVERALL-„Ehrenamt" der Employee-Detail-Seite.
 
-> **Konfigurations-Falle:** Damit gebuchte Schichtstunden einer Freiwilligen
-> überhaupt im Eingetragenen landen, muss ihre `employee_work_details`-Zeile
-> `cap_planned_hours_to_expected = true` bei `expected_hours = 0` tragen —
-> dann macht `apply_weekly_cap` (`reporting.rs:417`) jede gebuchte Stunde zum
-> `auto_volunteer_hours`. Ohne den Deckel greift die Dynamik-Vertragsregel
-> (Soll = Ist) und die Stunden landen im **bezahlten** Konto, das Eingetragene
-> bleibt 0 — obwohl die Person gearbeitet hat.
+> **Behoben (VOL-LIST-02):** Diese Stelle beschrieb bis zum Fix eine
+> Konfigurations-Falle — gebuchte Schichtstunden einer Freiwilligen landeten
+> nur dann im Eingetragenen, wenn ihre `employee_work_details`-Zeile
+> `cap_planned_hours_to_expected = true` bei `expected_hours = 0` trug.
+> Ohne den Deckel griff die Dynamik-Vertragsregel (Soll = Ist), die Stunden
+> landeten im **bezahlten** Konto und das Eingetragene blieb 0, obwohl die
+> Person gearbeitet hatte. Das ist keine Konfigurationsfrage mehr: für
+> `is_paid == false` sind Schichtplan-Stunden immer Ehrenamt, unabhängig vom
+> Deckel (Prädikat `paid_contract_week`, siehe Abschnitt 2.6). Der Deckel ist
+> damit nur noch für **bezahlte** Mitarbeitende relevant.
+
+**Anzeige-Filter (VOL-LIST-03):** Die Route liefert die vollständige
+Gegenmenge, also auch unbezahlte Personen, die nie eine Zusage hinterlegt
+haben. Die Tabelle unter dem Schichtplan blendet Zeilen mit
+`committed_hours == 0` aus (`visible_volunteer_rows` in
+`working_hours_mini_overview.rs`); die Summenzeile rechnet über dieselbe
+gefilterte Liste. Gefiltert wird **in der Anzeige, nicht in der Route** — ein
+serverseitiger Filter würde die Zusage „vollständige Gegenmenge zur bezahlten
+Tabelle" still aufkündigen. Konsequenz des Kriteriums: eine Person mit
+eingetragenen Stunden **ohne** Zusage ist in der Tabelle nicht sichtbar
+(gepinnt in `visible_volunteer_rows_drops_entered_hours_without_pledge`).
 
 **Permission:** `SHIFTPLANNER_PRIVILEGE`, und zwar als **403**, nicht als
 Feld-Redaktion. Das weicht absichtlich von `get_voluntary_stats` ab, das

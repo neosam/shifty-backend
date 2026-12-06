@@ -118,6 +118,29 @@ pub(crate) fn sorted_volunteer_rows(rows: &[VolunteerRow]) -> Vec<VolunteerRow> 
     out
 }
 
+/// Die in der Tabelle sichtbaren Freiwilligen-Zeilen: nur Personen mit einer
+/// Zusage > 0, danach sortiert wie `sorted_volunteer_rows`.
+///
+/// VOL-LIST-03 (User-Wunsch Integrationsumgebung): Die Route liefert ALLE
+/// aktiven, unbezahlten Personen — auch solche, die nie eine freiwillige
+/// Zusage hinterlegt haben. In der Planung sind das reine Leerzeilen, die die
+/// Tabelle unter dem Schichtplan aufblaehen. Gefiltert wird auf der Anzeige-
+/// Seite und nicht in der Route, weil `GET /report/volunteers/week/...` die
+/// vollstaendige Gegenmenge zur bezahlten Tabelle beschreibt; ein serverseitiger
+/// Filter wuerde diese Zusage der API still aufkuendigen.
+///
+/// Dasselbe Epsilon wie im Service (`get_volunteer_stats_for_all`), damit
+/// Filter und `fulfillment_pct` nicht an verschiedenen Schwellen entscheiden:
+/// unterhalb davon ist `fulfillment_pct` ohnehin `None`.
+pub(crate) fn visible_volunteer_rows(rows: &[VolunteerRow]) -> Vec<VolunteerRow> {
+    let pledged: Vec<VolunteerRow> = rows
+        .iter()
+        .filter(|row| row.committed_hours.abs() >= 1e-6)
+        .cloned()
+        .collect();
+    sorted_volunteer_rows(&pledged)
+}
+
 /// Anzeigetext des Erfuellungsgrads in der Auslastungs-Spalte. Ohne Zusage ein
 /// Strich statt "0 %" — "0 %" waere eine Aussage, die die Daten nicht tragen.
 pub(crate) fn volunteer_pct_text(pct: Option<f32>) -> String {
@@ -132,8 +155,11 @@ pub fn WorkingHoursMiniOverview(props: WorkingHoursMiniOverviewProps) -> Element
     let mut working_hours: Vec<WorkingHoursMini> = props.working_hours.iter().cloned().collect();
     working_hours.sort_by(|a, b| a.sales_person_name.cmp(&b.sales_person_name));
     // Die Freiwilligen werden NICHT nach Namen sortiert, sondern nach
-    // Erfuellungsgrad aufsteigend — siehe `volunteer_sort_key`.
-    let volunteer_rows = sorted_volunteer_rows(&props.volunteer_rows);
+    // Erfuellungsgrad aufsteigend — siehe `volunteer_sort_key`. Zeilen ohne
+    // Zusage fallen vorher heraus, siehe `visible_volunteer_rows`. Die
+    // Summenzeile der Tabelle rechnet ueber dieselbe gefilterte Liste, sonst
+    // wuerde sie Stunden ausweisen, zu denen keine Zeile sichtbar ist.
+    let volunteer_rows = visible_volunteer_rows(&props.volunteer_rows);
 
     match props.layout {
         WorkingHoursLayout::Cards => rsx! {
@@ -1460,6 +1486,56 @@ mod tests {
             entered_hours: entered,
             fulfillment_pct: pct,
         }
+    }
+
+    /// VOL-LIST-03: Zeilen ohne Zusage verschwinden aus der Tabelle. Das ist
+    /// der Filter, der die Uebersicht in der Planung lesbar haelt.
+    #[test]
+    fn visible_volunteer_rows_drops_rows_without_pledge() {
+        let rows = vec![
+            make_volunteer("Mit Zusage", 6.0, 3.0, Some(50.0)),
+            make_volunteer("Ohne Zusage", 0.0, 0.0, None),
+        ];
+        let names: Vec<String> = visible_volunteer_rows(&rows)
+            .iter()
+            .map(|r| r.sales_person_name.to_string())
+            .collect();
+        assert_eq!(names, vec!["Mit Zusage".to_string()]);
+    }
+
+    /// Der Filter entscheidet an der Zusage, NICHT an den eingetragenen
+    /// Stunden: wer zugesagt und nichts geleistet hat, ist genau der Fall, den
+    /// die planende Person sehen will.
+    #[test]
+    fn visible_volunteer_rows_keeps_pledge_without_entered_hours() {
+        let rows = vec![make_volunteer("Sieglinde", 4.0, 0.0, Some(0.0))];
+        assert_eq!(visible_volunteer_rows(&rows).len(), 1);
+    }
+
+    /// Umgekehrt: eingetragene Stunden ohne Zusage retten die Zeile NICHT.
+    /// Bewusste Konsequenz des User-Wunsches "nur mit Soll > 0" — hier
+    /// festgehalten, damit die Entscheidung sichtbar ist und nicht als
+    /// Versehen gelesen wird.
+    #[test]
+    fn visible_volunteer_rows_drops_entered_hours_without_pledge() {
+        let rows = vec![make_volunteer("Spontan", 0.0, 5.0, None)];
+        assert!(visible_volunteer_rows(&rows).is_empty());
+    }
+
+    /// Sortierung bleibt die von `sorted_volunteer_rows` — der Filter stellt
+    /// sie nicht um.
+    #[test]
+    fn visible_volunteer_rows_keeps_fulfillment_order() {
+        let rows = vec![
+            make_volunteer("Vera", 6.0, 6.0, Some(100.0)),
+            make_volunteer("Ohne", 0.0, 0.0, None),
+            make_volunteer("Kai", 6.0, 1.0, Some(16.7)),
+        ];
+        let names: Vec<String> = visible_volunteer_rows(&rows)
+            .iter()
+            .map(|r| r.sales_person_name.to_string())
+            .collect();
+        assert_eq!(names, vec!["Kai".to_string(), "Vera".to_string()]);
     }
 
     /// Kernzweck des Abschnitts: der schwaechste Erfuellungsgrad steht oben.

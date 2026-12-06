@@ -237,8 +237,26 @@ balance (`reporting.rs:1097-1098, 1406-1414`, "dynamic-week guard").
   `hours_per_week` (`reporting.rs:1444-1454`) and the parallel logic in
   `get_reports_for_all_employees` (`reporting.rs:388-500`) and
   `get_week` (`reporting.rs:1006-1156`).
+- **Unpaid volunteers holding a contract row** (VOL-LIST-02): `is_paid ==
+  false` plus an `EmployeeWorkDetails` row (typically `expected_hours = 0`,
+  `committed_voluntary > 0`) is **not** a target-equals-actual case. Their
+  shiftplan hours are volunteer work and their paid target is 0. The predicate
+  is `paid_contract_week = has_contract_row && is_paid`; it drives
+  `shiftplan_paid`, the volunteer share **and** `expected_hours` together.
+  Switching the classification alone while leaving the target in the
+  target-equals-actual branch would pit a target of `shiftplan_hours` against
+  an `overall` of 0 — the volunteer's balance would go wrongly negative. For
+  `is_paid == true` the predicate is identical to `has_contract_row`, so paid
+  employees are untouched. **Only `hours_per_week` needs the rule:**
+  `assemble_weeks` (`reporting.rs:1279`) and `get_reports_for_all_employees`
+  (`reporting.rs:1346`) filter unpaid people out beforehand and never see the
+  case. Before the fix the effect was visible in the volunteer overview:
+  "entered" stayed 0 even though the person was booked into the shift plan —
+  the weekly cap was the only remaining path that would have redirected the
+  hours into volunteer work, and the contract modal does not require it when
+  `expected_hours == 0` (D-01).
 - **Volunteer merge:** `volunteer_hours` of a week is
-  `manual_volunteer + auto_volunteer (cap) + no_contract_volunteer`
+  `manual_volunteer + auto_volunteer (cap) + volunteer_from_shiftplan`
   (`reporting.rs:1539-1545`). **Since phase 57 (WR-01) this holds in all
   three read paths.** The no-contract and dynamic branches of
   `get_reports_for_all_employees` used to build the value from shiftplan
@@ -897,13 +915,26 @@ The entered value (`entered_hours`) is the automatically computed
 `VolunteerWork` extra hours PLUS hours without a contract row — the same
 value as the OVERALL "volunteering" figure on the employee detail page.
 
-> **Configuration trap:** for a volunteer's booked shiftplan hours to land in
-> the entered value at all, their `employee_work_details` row must carry
-> `cap_planned_hours_to_expected = true` with `expected_hours = 0` — then
-> `apply_weekly_cap` (`reporting.rs:417`) turns every booked hour into
-> `auto_volunteer_hours`. Without the cap the dynamic-contract rule applies
-> (target = actual) and the hours land in the **paid** account, leaving the
-> entered value at 0 even though the person did work.
+> **Fixed (VOL-LIST-02):** until the fix this paragraph described a
+> configuration trap — a volunteer's booked shiftplan hours only landed in the
+> entered value when their `employee_work_details` row carried
+> `cap_planned_hours_to_expected = true` with `expected_hours = 0`. Without
+> the cap the dynamic-contract rule applied (target = actual), the hours landed
+> in the **paid** account and the entered value stayed 0 even though the person
+> did work. This is no longer a matter of configuration: for `is_paid == false`
+> shiftplan hours are always volunteer work, cap or no cap (predicate
+> `paid_contract_week`, see section 2.6). The cap now only matters for **paid**
+> employees.
+
+**Display filter (VOL-LIST-03):** the route returns the full complement, which
+includes unpaid people who never recorded a pledge. The table below the shift
+plan hides rows with `committed_hours == 0` (`visible_volunteer_rows` in
+`working_hours_mini_overview.rs`); the totals row sums the same filtered list.
+The filter lives **in the view, not in the route** — a server-side filter would
+silently break the route's promise of being the full complement of the paid
+table. Consequence of the criterion: someone with entered hours but **no**
+pledge is not visible in the table (pinned by
+`visible_volunteer_rows_drops_entered_hours_without_pledge`).
 
 **Permission:** `SHIFTPLANNER_PRIVILEGE`, as a **403** rather than field
 redaction. This deliberately differs from `get_voluntary_stats`, which

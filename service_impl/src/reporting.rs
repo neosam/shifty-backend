@@ -2076,6 +2076,7 @@ impl<Deps: ReportingServiceDeps> service::reporting::ReportingService
             &derived_holiday,
             from_date,
             to_date,
+            sales_person.is_paid.unwrap_or(false),
         )?;
         let shiftplan_hours_by_week = by_week.iter().map(|week| week.shiftplan_hours).sum::<f32>();
         tracing::info!("Shiftplan hours: {}", shiftplan_hours_by_week);
@@ -2541,6 +2542,15 @@ fn weight_for_week(
     )
 }
 
+/// `is_paid`: ob die Person bezahlt ist (`SalesPerson::is_paid`). Unbezahlte
+/// Freiwillige halten seit Phase 17 ebenfalls `EmployeeWorkDetails`-Zeilen
+/// (siehe `billing_period_report.rs`, D-GATING-STYLE) — fuer sie sind
+/// Schichtplan-Stunden aber Ehrenamt und kein bezahltes Soll=Ist. Diese
+/// Funktion ist der EINZIGE der drei Konstruktionsorte, der unbezahlte
+/// Personen ueberhaupt sieht: `assemble_weeks` und
+/// `get_reports_for_all_employees` filtern sie vorher heraus. Deshalb bleibt
+/// das Flag hier lokal statt die beiden anderen Stellen mitzuziehen.
+#[allow(clippy::too_many_arguments)]
 fn hours_per_week(
     shiftplan_hours_list: &Arc<[ShiftplanReportDay]>,
     extra_hours_list: &Arc<[ExtraHours]>,
@@ -2549,6 +2559,7 @@ fn hours_per_week(
     derived_holiday: &std::collections::HashMap<time::Date, f32>,
     from_date: ShiftyDate,
     to_date: ShiftyDate,
+    is_paid: bool,
 ) -> Result<Arc<[GroupedReportHours]>, ServiceError> {
     let from_week = from_date.as_shifty_week();
     let to_week = to_date.as_shifty_week();
@@ -2621,8 +2632,25 @@ fn hours_per_week(
             apply_weekly_cap(cap_active, raw_shiftplan_hours, working_hours_for_week);
         // no-contract: shiftplan-Stunden gehen NICHT in overall, sondern als Ehrenamt.
         // dynamic (has_contract_row && working_hours_for_week == 0): shiftplan_paid bleibt shiftplan_hours (Soll=Ist).
-        let shiftplan_paid = if has_contract_row { shiftplan_hours } else { 0.0 };
-        let no_contract_volunteer = if has_contract_row { 0.0 } else { shiftplan_hours };
+        // VOL-LIST-02: `has_contract_row` allein reicht als Praedikat nicht.
+        // Eine unbezahlte Freiwillige MIT Vertragszeile (`expected_hours = 0`,
+        // `committed_voluntary > 0`) fiel durch beide Raster: ueber
+        // `no_contract_volunteer` kam sie nicht herein (Zeile existiert), ueber
+        // `auto_volunteer_hours` nur bei gesetztem
+        // `cap_planned_hours_to_expected`. Ihre eingetragenen Schichtplan-
+        // Stunden landeten damit in `shiftplan_paid` und ihr `volunteer_hours`
+        // blieb 0 -- in der Freiwilligen-Uebersicht sichtbar als "Eingetragen:
+        // 0" trotz Buchung. Das Contract-Modal zeigt `committed_voluntary`
+        // bereits bei `expected_hours == 0` an (D-01), ohne den Cap zu
+        // verlangen, diese Kombination ist also der Normalfall und nicht die
+        // Ausnahme.
+        //
+        // Bezahlte Personen sind unberuehrt: fuer `is_paid == true` ist
+        // `paid_contract_week == has_contract_row`, der Ausdruck also wortgleich
+        // zum alten Verhalten.
+        let paid_contract_week = has_contract_row && is_paid;
+        let shiftplan_paid = if paid_contract_week { shiftplan_hours } else { 0.0 };
+        let volunteer_from_shiftplan = if paid_contract_week { 0.0 } else { shiftplan_hours };
         let extra_work_hours = filtered_extra_hours_list
             .iter()
             .filter(|eh| eh.category.as_report_type() == ReportType::WorkingHours)
@@ -2727,7 +2755,13 @@ fn hours_per_week(
         // Die Bereinigung betrifft AUSSCHLIESSLICH das Soll dieses Zweigs —
         // `overall_hours` und `balance` zaehlen die Row unveraendert, sonst waere
         // der Uebertrag hier wieder wirkungslos.
-        let expected_hours = if !has_contract_row {
+        // `paid_contract_week` statt `has_contract_row` -- zwingend gemeinsam mit
+        // `shiftplan_paid` oben: wuerde das Soll weiter in den Soll=Ist-Zweig
+        // laufen (Vertragszeile vorhanden, `working_hours_for_week == 0`),
+        // stuende einem Soll von `shiftplan_hours` ein `overall` von 0
+        // gegenueber -- die Balance der Freiwilligen waere dann faelschlich
+        // negativ. Mit dem Ehrenamt-Zweig bleibt sie wie bisher 0.
+        let expected_hours = if !paid_contract_week {
             0.0
         } else if working_hours_for_week == 0.0 {
             shiftplan_hours + extra_work_hours - rebooked_extra_work_hours
@@ -2824,7 +2858,7 @@ fn hours_per_week(
                 .map(|eh| eh.amount)
                 .sum::<f32>()
                 + auto_volunteer_hours
-                + no_contract_volunteer,
+                + volunteer_from_shiftplan,
             custom_extra_hours,
             days: day_list.iter().cloned().collect(),
         });
@@ -2912,7 +2946,7 @@ mod test_dynamic_vacation_days {
 
         let shiftplan: Arc<[ShiftplanReportDay]> = Arc::new([]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         assert_eq!(result.len(), 1);
 
         let week = &result[0];
@@ -2948,7 +2982,7 @@ mod test_dynamic_vacation_days {
             create_shiftplan_day(2024, 10, DayOfWeek::Friday, 8.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         assert_eq!(result.len(), 1);
 
         let week = &result[0];
@@ -2975,7 +3009,7 @@ mod test_dynamic_vacation_days {
             create_shiftplan_day(2024, 10, DayOfWeek::Wednesday, 8.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         assert_eq!(result.len(), 1);
 
         let week = &result[0];
@@ -3007,7 +3041,7 @@ mod test_dynamic_vacation_days {
             create_shiftplan_day(2024, 10, DayOfWeek::Friday, 8.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         assert_eq!(result.len(), 1);
 
         let week = &result[0];
@@ -3047,7 +3081,7 @@ mod test_dynamic_vacation_days {
 
         let shiftplan: Arc<[ShiftplanReportDay]> = Arc::new([]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert_eq!(week.vacation_hours, 8.0);
         assert_eq!(week.unpaid_leave_hours, 8.0);
@@ -3066,7 +3100,7 @@ mod test_dynamic_vacation_days {
 
         let shiftplan: Arc<[ShiftplanReportDay]> = Arc::new([]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         // Vacation days should only consider vacation hours (24h / 8h per day = 3 days)
         assert!(
@@ -3089,7 +3123,7 @@ mod test_dynamic_vacation_days {
 
         let shiftplan: Arc<[ShiftplanReportDay]> = Arc::new([]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         // absence_days = (vacation 8 + sick 0 + holiday 0 + unpaid_leave 8) / 8 hours_per_day = 2
         assert!(
@@ -3116,7 +3150,7 @@ mod test_dynamic_vacation_days {
             create_shiftplan_day(2024, 10, DayOfWeek::Friday, 8.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra_hours, &[work_details], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         // Expected hours: 40 (contract) - 8 (unpaid leave absence) = 32
         assert!(
@@ -3244,7 +3278,7 @@ mod test_weekly_planned_hours_cap {
             make_shiftplan_day(2024, 10, DayOfWeek::Friday, 8.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.balance - 0.0).abs() < 0.01, "balance was {}", week.balance);
         assert!((week.overall_hours - 40.0).abs() < 0.01, "overall was {}", week.overall_hours);
@@ -3267,7 +3301,7 @@ mod test_weekly_planned_hours_cap {
             make_shiftplan_day(2024, 10, DayOfWeek::Tuesday, 5.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.shiftplan_hours - 5.0).abs() < 0.01, "shiftplan was {}", week.shiftplan_hours);
         assert!((week.volunteer_hours - 5.0).abs() < 0.01, "volunteer was {}", week.volunteer_hours);
@@ -3291,7 +3325,7 @@ mod test_weekly_planned_hours_cap {
             make_shiftplan_day(2024, 10, DayOfWeek::Tuesday, 5.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.volunteer_hours - 7.0).abs() < 0.01, "volunteer was {}", week.volunteer_hours);
         assert!((week.balance - 0.0).abs() < 0.01, "balance was {}", week.balance);
@@ -3308,7 +3342,7 @@ mod test_weekly_planned_hours_cap {
         let shiftplan: Arc<[ShiftplanReportDay]> =
             Arc::new([make_shiftplan_day(2024, 10, DayOfWeek::Monday, 3.0)]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.shiftplan_hours - 3.0).abs() < 0.01, "shiftplan was {}", week.shiftplan_hours);
         assert!(week.volunteer_hours.abs() < 0.01, "volunteer was {}", week.volunteer_hours);
@@ -3330,7 +3364,7 @@ mod test_weekly_planned_hours_cap {
         let shiftplan: Arc<[ShiftplanReportDay]> =
             Arc::new([make_shiftplan_day(2024, 10, DayOfWeek::Monday, 5.0)]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.overall_hours - 8.0).abs() < 0.01, "overall was {}", week.overall_hours);
         assert!((week.balance - 3.0).abs() < 0.01, "balance was {}", week.balance);
@@ -3353,7 +3387,7 @@ mod test_weekly_planned_hours_cap {
             make_shiftplan_day(2024, 10, DayOfWeek::Friday, 5.0),
         ]);
 
-        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to).unwrap();
+        let result = hours_per_week(&shiftplan, &extra, &[wd], &std::collections::BTreeMap::new(), &std::collections::HashMap::new(), from, to, true).unwrap();
         let week = &result[0];
         assert!((week.shiftplan_hours - 25.0).abs() < 0.01, "shiftplan was {}", week.shiftplan_hours);
         assert!((week.balance - 5.0).abs() < 0.01, "balance was {}", week.balance);
