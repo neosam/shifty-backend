@@ -69,7 +69,7 @@ version = "0.6.11"
 features = ["catch-panic"]
 
 [dependencies.tower-sessions]
-version = "0.15"
+version = "0.14"
 
 [dependencies.axum-oidc]
 version = "0.6"
