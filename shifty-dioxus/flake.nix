@@ -39,7 +39,7 @@
         };
         frontend-build = pkgs.rustPlatform.buildRustPackage rec {
           pname = "shifty-dioxus";
-          version = "2.7.1";
+          version = "2.7.2-dev";
           
           src = ./.;
           
