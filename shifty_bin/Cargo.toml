@@ -1,6 +1,6 @@
 [package]
 name = "shifty_bin"
-version = "2.7.2-dev"
+version = "2.7.2"
 edition = "2021"
 resolver = "2"
 
